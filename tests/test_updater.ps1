@@ -1858,7 +1858,7 @@ namespace SyntheticTest {
     Assert-Equal 'TrackedGhMod_1.0.0.dll' $b5Cfg.githubMods[0].installedAsset 'Rollback restored installedAsset in config'
     Assert-Equal 'https://github.com/owner/trackedgh/releases/download/v1.0.0/TrackedGhMod_1.0.0.dll' $b5Cfg.githubMods[0].downloadUrl 'Rollback restored downloadUrl in config'
     Assert-True (@(Get-ChildItem -LiteralPath $b5ModDir -Filter '*.json' -ErrorAction SilentlyContinue).Count -eq 0) 'Sidecar json never appears in the mod folder'
-    Assert-Equal 1 @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'TrackedGhMod') -Directory).Count 'Sidecar json is not counted as a backup directory'
+    Assert-Equal 2 @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'TrackedGhMod') -Directory).Count 'Sidecar json is not counted as a backup directory'
 
     # Scan with fake 2.0.0 release must show UPDATE again
     $b5ScanAfter = Get-InstalledMods -GameDir $b5Game -Config $b5Cfg
@@ -2271,6 +2271,361 @@ namespace SyntheticTest {
         Assert-True $hashesMatch 'Backup file list and SHA-256 hashes are identical before and after Get-UninstalledModBackups'
     } finally {
         $script:BackupsDir = $prevBackupsDir
+    }
+
+    Write-Host '40. Safety Fix 1: Rollback saves current version first, protects target, recovers on partway failure' -ForegroundColor Cyan
+    $rb1Game = Join-Path $tempRoot 'SafetyFix1RollbackGame'
+    $rb1ModDir = Join-Path $rb1Game 'BepInEx\plugins\RbCustomMod'
+    New-Item -ItemType Directory -Path $rb1ModDir -Force | Out-Null
+
+    # 40a. Rollback while a custom build is installed saves custom build bytes + GitHub sidecar
+    Write-Utf8NoBom -Path (Join-Path $rb1ModDir 'RbCustomMod.dll') -Content 'v1-official-bytes'
+    Write-Utf8NoBom -Path (Join-Path $rb1ModDir 'meta.json') -Content '{"id":"RbCustomMod","artifact":{"version":"1.0.0"}}'
+    $rb1GhCfg = Get-DefaultConfig
+    $rb1GhCfg.maxBackupsPerMod = 3
+    $rb1GhEntry = [pscustomobject]@{
+        name               = 'RbCustomMod'
+        repo               = 'owner/rbcustom'
+        type               = 'plugin'
+        includePrereleases = $false
+        assetPattern       = ''
+        installedVersion   = '1.0.0'
+        installedTag       = 'v1.0.0'
+        installedAsset     = 'RbCustomMod.dll'
+        downloadUrl        = 'https://github.com/owner/rbcustom/releases/download/v1.0.0/RbCustomMod.dll'
+    }
+    $rb1GhCfg.githubMods = @($rb1GhEntry)
+    $rb1OldBak = Backup-ModFolder -ModId 'RbCustomMod' -FolderPath $rb1ModDir -MaxBackups 3 -GitHubMetadata $rb1GhEntry
+    Start-Sleep -Milliseconds 15
+
+    # Replace installed mod with custom build bytes and updated config entry
+    Write-Utf8NoBom -Path (Join-Path $rb1ModDir 'RbCustomMod.dll') -Content 'custom-build-unique-bytes-XYZ'
+    $rb1GhEntry.installedVersion = '1.2.0-custom'
+    $rb1GhEntry.installedTag = 'v1.2.0-custom'
+    $rb1ModObj = [pscustomobject]@{ Id = 'RbCustomMod'; FolderPath = $rb1ModDir; Source = 'GitHub'; ConfigEntry = $rb1GhEntry; RepoKey = 'owner/rbcustom' }
+
+    $rb1Res = Invoke-ModRollback -Mod $rb1ModObj -BackupPath $rb1OldBak -Config $rb1GhCfg -GameDir $rb1Game -SkipProcessCheck
+    $rb1SavedPath = [string](Get-ObjectProperty -Object $rb1Res -Name 'SavedBackupPath' -Default '')
+    $rb1SavedName = [string](Get-ObjectProperty -Object $rb1Res -Name 'SavedBackupName' -Default '')
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb1SavedPath) -and (Test-Path -LiteralPath $rb1SavedPath -PathType Container)) '40a: Rollback returns SavedBackupPath of current version'
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb1SavedName)) '40a: Rollback returns SavedBackupName'
+    Assert-Equal 'custom-build-unique-bytes-XYZ' ([System.IO.File]::ReadAllText((Join-Path $rb1SavedPath 'RbCustomMod.dll'))) '40a: Custom build bytes preserved in new backup'
+    Assert-True (Test-Path -LiteralPath "$rb1SavedPath.json" -PathType Leaf) '40a: GitHub mod gets sidecar .json for saved current version'
+    $rb1SavedSidecar = Read-JsonFile -Path "$rb1SavedPath.json"
+    Assert-Equal '1.2.0-custom' ([string](Get-ObjectProperty -Object $rb1SavedSidecar -Name 'installedVersion' -Default '')) '40a: Saved sidecar records previous installedVersion 1.2.0-custom'
+    Assert-Equal 'v1-official-bytes' ([System.IO.File]::ReadAllText((Join-Path $rb1ModDir 'RbCustomMod.dll'))) '40a: Target backup bytes restored to mod folder'
+
+    # 40b. Rollback to the oldest backup when limit (maxBackupsPerMod=2) is already reached
+    $rb2ModDir = Join-Path $rb1Game 'BepInEx\plugins\RbOldestLimitMod'
+    New-Item -ItemType Directory -Path $rb2ModDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'Mod.dll') -Content 'oldest-v1-bytes'
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'meta.json') -Content '{"id":"RbOldestLimitMod","artifact":{"version":"1.0.0"}}'
+    $rb2Oldest = Backup-ModFolder -ModId 'RbOldestLimitMod' -FolderPath $rb2ModDir -MaxBackups 2
+    Start-Sleep -Milliseconds 15
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'Mod.dll') -Content 'mid-v2-bytes'
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'meta.json') -Content '{"id":"RbOldestLimitMod","artifact":{"version":"2.0.0"}}'
+    $rb2Mid = Backup-ModFolder -ModId 'RbOldestLimitMod' -FolderPath $rb2ModDir -MaxBackups 2
+    Start-Sleep -Milliseconds 15
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'Mod.dll') -Content 'current-v3-bytes'
+    Write-Utf8NoBom -Path (Join-Path $rb2ModDir 'meta.json') -Content '{"id":"RbOldestLimitMod","artifact":{"version":"3.0.0"}}'
+    $rb2Cfg = Get-DefaultConfig
+    $rb2Cfg.maxBackupsPerMod = 2
+    $rb2ModObj = [pscustomobject]@{ Id = 'RbOldestLimitMod'; FolderPath = $rb2ModDir; Source = 'NOMM'; RepoKey = $null }
+    $rb2Res = Invoke-ModRollback -Mod $rb2ModObj -BackupPath $rb2Oldest -Config $rb2Cfg -GameDir $rb1Game -SkipProcessCheck
+    Assert-True (Test-Path -LiteralPath $rb2Oldest -PathType Container) '40b: Oldest target backup was not pruned during pre-rollback backup'
+    Assert-Equal 'oldest-v1-bytes' ([System.IO.File]::ReadAllText((Join-Path $rb2ModDir 'Mod.dll'))) '40b: Oldest backup content restored correctly'
+    $rb2SavedPath = [string](Get-ObjectProperty -Object $rb2Res -Name 'SavedBackupPath' -Default '')
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb2SavedPath) -and (Test-Path -LiteralPath (Join-Path $rb2SavedPath 'Mod.dll') -PathType Leaf)) '40b: Current v3 was saved in a new backup'
+    Assert-Equal 'current-v3-bytes' ([System.IO.File]::ReadAllText((Join-Path $rb2SavedPath 'Mod.dll'))) '40b: Saved backup holds v3 bytes'
+
+    # 40c. Locked file or missing backup: nothing changes and NO new backup appears
+    $rb3ModDir = Join-Path $rb1Game 'BepInEx\plugins\RbNoNewBakMod'
+    New-Item -ItemType Directory -Path $rb3ModDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $rb3ModDir 'Mod.dll') -Content 'v1-data'
+    Write-Utf8NoBom -Path (Join-Path $rb3ModDir 'meta.json') -Content '{"id":"RbNoNewBakMod","artifact":{"version":"1.0.0"}}'
+    $rb3Bak1 = Backup-ModFolder -ModId 'RbNoNewBakMod' -FolderPath $rb3ModDir -MaxBackups 3
+    Write-Utf8NoBom -Path (Join-Path $rb3ModDir 'Mod.dll') -Content 'v2-data'
+    $rb3ModObj = [pscustomobject]@{ Id = 'RbNoNewBakMod'; FolderPath = $rb3ModDir; Source = 'NOMM'; RepoKey = $null }
+    $rb3Root = Join-Path $script:BackupsDir 'RbNoNewBakMod'
+    $rb3CountBefore = @(Get-ChildItem -LiteralPath $rb3Root -Directory).Count
+
+    $rb3MissingErr = ''
+    try {
+        Invoke-ModRollback -Mod $rb3ModObj -BackupPath (Join-Path $rb3Root '20990101-000000-000') -Config (Get-DefaultConfig) -GameDir $rb1Game -SkipProcessCheck | Out-Null
+    } catch { $rb3MissingErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb3MissingErr)) '40c: Missing backup throws error'
+    Assert-Equal $rb3CountBefore @(Get-ChildItem -LiteralPath $rb3Root -Directory).Count '40c: Missing backup creates NO new backup'
+    Assert-Equal 'v2-data' ([System.IO.File]::ReadAllText((Join-Path $rb3ModDir 'Mod.dll'))) '40c: Missing backup leaves mod untouched'
+
+    $rb3Lock = [System.IO.File]::Open((Join-Path $rb3ModDir 'Mod.dll'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $rb3LockErr = ''
+    try {
+        Invoke-ModRollback -Mod $rb3ModObj -BackupPath $rb3Bak1 -Config (Get-DefaultConfig) -GameDir $rb1Game -SkipProcessCheck | Out-Null
+    } catch { $rb3LockErr = $_.Exception.Message } finally { $rb3Lock.Dispose() }
+    Assert-True ($rb3LockErr -match 'Mod\.dll') '40c: Locked file throws error naming locked file'
+    Assert-Equal $rb3CountBefore @(Get-ChildItem -LiteralPath $rb3Root -Directory).Count '40c: Locked file creates NO new backup'
+    Assert-Equal 'v2-data' ([System.IO.File]::ReadAllText((Join-Path $rb3ModDir 'Mod.dll'))) '40c: Locked file leaves mod untouched'
+
+    # 40d. Rollback that fails partway: current version is put back in place and error includes new backup path
+    $rb4ModDir = Join-Path $rb1Game 'BepInEx\plugins\RbPartwayFailMod'
+    New-Item -ItemType Directory -Path $rb4ModDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $rb4ModDir 'a_first.txt') -Content 'v1-first'
+    Write-Utf8NoBom -Path (Join-Path $rb4ModDir 'z_second.txt') -Content 'v1-second'
+    Write-Utf8NoBom -Path (Join-Path $rb4ModDir 'meta.json') -Content '{"id":"RbPartwayFailMod","artifact":{"version":"1.0.0"}}'
+    $rb4OldBak = Backup-ModFolder -ModId 'RbPartwayFailMod' -FolderPath $rb4ModDir -MaxBackups 3
+    Start-Sleep -Milliseconds 15
+    Write-Utf8NoBom -Path (Join-Path $rb4ModDir 'a_first.txt') -Content 'v2-current-first'
+    Write-Utf8NoBom -Path (Join-Path $rb4ModDir 'z_second.txt') -Content 'v2-current-second'
+    $rb4ModObj = [pscustomobject]@{ Id = 'RbPartwayFailMod'; FolderPath = $rb4ModDir; Source = 'NOMM'; RepoKey = $null }
+    # Lock a file inside the OLD backup with FileShare.None so Restore-ModBackup deletes current files and then fails while copying from the old backup
+    $rb4BakLock = [System.IO.File]::Open((Join-Path $rb4OldBak 'z_second.txt'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $rb4PartwayErr = ''
+    try {
+        Invoke-ModRollback -Mod $rb4ModObj -BackupPath $rb4OldBak -Config (Get-DefaultConfig) -GameDir $rb1Game -SkipProcessCheck | Out-Null
+    } catch { $rb4PartwayErr = $_.Exception.Message } finally { $rb4BakLock.Dispose() }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb4PartwayErr)) '40d: Partway rollback failure throws'
+    Assert-Equal 'v2-current-first' ([System.IO.File]::ReadAllText((Join-Path $rb4ModDir 'a_first.txt'))) '40d: Current version a_first.txt is back in place after partway failure'
+    Assert-Equal 'v2-current-second' ([System.IO.File]::ReadAllText((Join-Path $rb4ModDir 'z_second.txt'))) '40d: Current version z_second.txt is back in place after partway failure'
+    $rb4NewestBak = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'RbPartwayFailMod') -Directory | Sort-Object Name -Descending | Select-Object -First 1)[0]
+    Assert-True ($rb4PartwayErr -like "*$($rb4NewestBak.FullName)*") '40d: Error message includes the new backup path'
+
+    # 40e. Loose single-file mod rollback saves current version first
+    $rb5LooseFile = Join-Path $rb1Game 'BepInEx\plugins\LooseRb.dll'
+    Write-Utf8NoBom -Path $rb5LooseFile -Content 'loose-v1'
+    $rb5OldBak = Backup-ModFolder -ModId 'LooseRb.dll' -FolderPath $rb5LooseFile -MaxBackups 3
+    Start-Sleep -Milliseconds 15
+    Write-Utf8NoBom -Path $rb5LooseFile -Content 'loose-v2-custom'
+    $rb5ModObj = [pscustomobject]@{ Id = 'LooseRb.dll'; FolderPath = $rb5LooseFile; Source = 'Local'; Kind = 'file'; RepoKey = $null }
+    $rb5Res = Invoke-ModRollback -Mod $rb5ModObj -BackupPath $rb5OldBak -Config (Get-DefaultConfig) -GameDir $rb1Game -SkipProcessCheck
+    $rb5SavedPath = [string](Get-ObjectProperty -Object $rb5Res -Name 'SavedBackupPath' -Default '')
+    Assert-True (-not [string]::IsNullOrWhiteSpace($rb5SavedPath) -and (Test-Path -LiteralPath (Join-Path $rb5SavedPath 'LooseRb.dll') -PathType Leaf)) '40e: Loose single-file mod rollback saves current file in new backup'
+    Assert-Equal 'loose-v2-custom' ([System.IO.File]::ReadAllText((Join-Path $rb5SavedPath 'LooseRb.dll'))) '40e: Loose single-file saved backup has v2 bytes'
+    Assert-Equal 'loose-v1' ([System.IO.File]::ReadAllText($rb5LooseFile)) '40e: Loose single-file mod restored to v1'
+
+    Write-Host '41. Safety Fix 2: Custom builds protected from backup pruning, deduped, failed copy cleans up' -ForegroundColor Cyan
+    $cb2Game = Join-Path $tempRoot 'SafetyFix2BackupPruningGame'
+
+    # 41a. One custom build followed by 6 ordinary updates (limit 3) -> custom build still there + 3 ordinary backups
+    $cb2ModDir = Join-Path $cb2Game 'BepInEx\plugins\CbPruneMod'
+    New-Item -ItemType Directory -Path $cb2ModDir -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $cb2ModDir 'CbPruneMod.dll') -Guid 'CbPruneMod' -PluginName 'CbPruneMod' -Version '1.5.0' -ProductVersion '1.5.0-eran'
+    Write-Utf8NoBom -Path (Join-Path $cb2ModDir 'meta.json') -Content '{"id":"CbPruneMod","artifact":{"version":"1.0.0"}}'
+    $cb2CustomBak = Backup-ModFolder -ModId 'CbPruneMod' -FolderPath $cb2ModDir -MaxBackups 3
+    for ($i = 1; $i -le 6; $i++) {
+        Start-Sleep -Milliseconds 15
+        $ordVer = "1.$i.0"
+        New-SyntheticPluginDll -OutputPath (Join-Path $cb2ModDir 'CbPruneMod.dll') -Guid 'CbPruneMod' -PluginName 'CbPruneMod' -Version $ordVer
+        Write-Utf8NoBom -Path (Join-Path $cb2ModDir 'meta.json') -Content "{`"id`":`"CbPruneMod`",`"artifact`":{`"version`":`"$ordVer`"}}"
+        Backup-ModFolder -ModId 'CbPruneMod' -FolderPath $cb2ModDir -MaxBackups 3 | Out-Null
+    }
+    $cb2Dirs = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbPruneMod') -Directory)
+    Assert-True (Test-Path -LiteralPath $cb2CustomBak -PathType Container) '41a: Custom build backup survived 6 ordinary updates'
+    Assert-Equal 4 $cb2Dirs.Count '41a: Total backups is 4 (1 custom build + 3 ordinary)'
+
+    # 41b. 6 different custom builds with limit 3 -> at most 3 own-build backups
+    $cb6ModDir = Join-Path $cb2Game 'BepInEx\plugins\CbSixCustomMod'
+    New-Item -ItemType Directory -Path $cb6ModDir -Force | Out-Null
+    $cb6Baks = @()
+    for ($i = 1; $i -le 6; $i++) {
+        Start-Sleep -Milliseconds 15
+        New-SyntheticPluginDll -OutputPath (Join-Path $cb6ModDir 'CbSixCustomMod.dll') -Guid 'CbSixCustomMod' -PluginName 'CbSixCustomMod' -Version "2.$i.0" -ProductVersion "2.$i.0-eran"
+        Write-Utf8NoBom -Path (Join-Path $cb6ModDir 'meta.json') -Content '{"id":"CbSixCustomMod","artifact":{"version":"1.0.0"}}'
+        $cb6Baks += Backup-ModFolder -ModId 'CbSixCustomMod' -FolderPath $cb6ModDir -MaxBackups 3
+    }
+    $cb6Dirs = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbSixCustomMod') -Directory | Sort-Object Name)
+    Assert-Equal 3 $cb6Dirs.Count '41b: 6 different custom builds capped at 3 own-build backups'
+    Assert-True (Test-Path -LiteralPath $cb6Baks[5] -PathType Container) '41b: Newest custom build kept'
+    Assert-True (-not (Test-Path -LiteralPath $cb6Baks[0])) '41b: Oldest custom build pruned'
+
+    # 41c. Same custom build backed up 4 times -> only 1 copy kept (newest)
+    $cbDupDir = Join-Path $cb2Game 'BepInEx\plugins\CbDupCustomMod'
+    New-Item -ItemType Directory -Path $cbDupDir -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $cbDupDir 'CbDupCustomMod.dll') -Guid 'CbDupCustomMod' -PluginName 'CbDupCustomMod' -Version '3.0.0' -ProductVersion '3.0.0-custom'
+    Write-Utf8NoBom -Path (Join-Path $cbDupDir 'meta.json') -Content '{"id":"CbDupCustomMod","artifact":{"version":"1.0.0"}}'
+    $cbDupBaks = @()
+    for ($i = 1; $i -le 4; $i++) {
+        Start-Sleep -Milliseconds 15
+        $cbDupBaks += Backup-ModFolder -ModId 'CbDupCustomMod' -FolderPath $cbDupDir -MaxBackups 3
+    }
+    $cbDupDirs = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbDupCustomMod') -Directory)
+    Assert-Equal 1 $cbDupDirs.Count '41c: Same custom build backed up 4 times deduplicated to 1 copy'
+    Assert-True (Test-Path -LiteralPath $cbDupBaks[3] -PathType Container) '41c: Newest duplicate copy is the one kept'
+
+    # 41d. Old backup with no marker but a custom DLL is recognised and kept across ordinary updates
+    $cbOldModDir = Join-Path $cb2Game 'BepInEx\plugins\CbLegacyOldMod'
+    New-Item -ItemType Directory -Path $cbOldModDir -Force | Out-Null
+    $cbOldSnap = Join-Path $script:BackupsDir 'CbLegacyOldMod\20250101-120000-000'
+    New-Item -ItemType Directory -Path $cbOldSnap -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $cbOldSnap 'CbLegacyOldMod.dll') -Guid 'CbLegacyOldMod' -PluginName 'CbLegacyOldMod' -Version '1.9.0'
+    Write-Utf8NoBom -Path (Join-Path $cbOldSnap 'meta.json') -Content '{"id":"CbLegacyOldMod","artifact":{"version":"1.0.0"}}'
+    for ($i = 1; $i -le 4; $i++) {
+        Start-Sleep -Milliseconds 15
+        $ordVer = "1.$i.0"
+        New-SyntheticPluginDll -OutputPath (Join-Path $cbOldModDir 'CbLegacyOldMod.dll') -Guid 'CbLegacyOldMod' -PluginName 'CbLegacyOldMod' -Version $ordVer
+        Write-Utf8NoBom -Path (Join-Path $cbOldModDir 'meta.json') -Content "{`"id`":`"CbLegacyOldMod`",`"artifact`":{`"version`":`"$ordVer`"}}"
+        Backup-ModFolder -ModId 'CbLegacyOldMod' -FolderPath $cbOldModDir -MaxBackups 3 | Out-Null
+    }
+    Assert-True (Test-Path -LiteralPath $cbOldSnap -PathType Container) '41d: Pre-existing unmarked backup with custom DLL is recognised and kept'
+    Assert-Equal 4 @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbLegacyOldMod') -Directory).Count '41d: 1 old custom backup + 3 ordinary backups = 4'
+
+    # 41e. Mod with no custom builds still keeps exactly 3
+    $cbOrdDir = Join-Path $cb2Game 'BepInEx\plugins\CbOrdinaryOnlyMod'
+    New-Item -ItemType Directory -Path $cbOrdDir -Force | Out-Null
+    for ($i = 1; $i -le 5; $i++) {
+        Start-Sleep -Milliseconds 15
+        $ordVer = "1.$i.0"
+        New-SyntheticPluginDll -OutputPath (Join-Path $cbOrdDir 'CbOrdinaryOnlyMod.dll') -Guid 'CbOrdinaryOnlyMod' -PluginName 'CbOrdinaryOnlyMod' -Version $ordVer
+        Write-Utf8NoBom -Path (Join-Path $cbOrdDir 'meta.json') -Content "{`"id`":`"CbOrdinaryOnlyMod`",`"artifact`":{`"version`":`"$ordVer`"}}"
+        Backup-ModFolder -ModId 'CbOrdinaryOnlyMod' -FolderPath $cbOrdDir -MaxBackups 3 | Out-Null
+    }
+    Assert-Equal 3 @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbOrdinaryOnlyMod') -Directory).Count '41e: Mod with no custom builds keeps exactly 3 backups'
+
+    # 41f. Backup that fails while copying: no unfinished folder is left and nothing is pruned
+    $cbFailDir = Join-Path $cb2Game 'BepInEx\plugins\CbFailCopyMod'
+    New-Item -ItemType Directory -Path $cbFailDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $cbFailDir 'a_ok.txt') -Content 'ok'
+    Write-Utf8NoBom -Path (Join-Path $cbFailDir 'meta.json') -Content '{"id":"CbFailCopyMod","artifact":{"version":"1.0.0"}}'
+    $cbFailB1 = Backup-ModFolder -ModId 'CbFailCopyMod' -FolderPath $cbFailDir -MaxBackups 2
+    Start-Sleep -Milliseconds 15
+    $cbFailB2 = Backup-ModFolder -ModId 'CbFailCopyMod' -FolderPath $cbFailDir -MaxBackups 2
+    Start-Sleep -Milliseconds 15
+    Write-Utf8NoBom -Path (Join-Path $cbFailDir 'z_locked.bin') -Content 'locked-data'
+    $cbFailLock = [System.IO.File]::Open((Join-Path $cbFailDir 'z_locked.bin'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $cbFailErr = ''
+    try {
+        Backup-ModFolder -ModId 'CbFailCopyMod' -FolderPath $cbFailDir -MaxBackups 2 | Out-Null
+    } catch { $cbFailErr = $_.Exception.Message } finally { $cbFailLock.Dispose() }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($cbFailErr)) '41f: Backup failing while copying throws error'
+    $cbFailDirsAfter = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'CbFailCopyMod') -Directory)
+    Assert-Equal 2 $cbFailDirsAfter.Count '41f: No unfinished backup folder left behind'
+    Assert-True ((Test-Path -LiteralPath $cbFailB1 -PathType Container) -and (Test-Path -LiteralPath $cbFailB2 -PathType Container)) '41f: Neither existing backup was pruned on failed copy'
+
+    Write-Host '42. Safety Fix 4: Invoke-DownloadFile verifies non-empty, Content-Length, ExpectedSize, and ExpectedSha256' -ForegroundColor Cyan
+    $dlPayloadBytes = [System.Text.Encoding]::UTF8.GetBytes('ValidModPayloadBytes-1234567890-ABCDEF')
+    $dlPayloadTmp = Join-Path $tempRoot 'dl_expected_src.dll'
+    [System.IO.File]::WriteAllBytes($dlPayloadTmp, $dlPayloadBytes)
+    $dlGoodHash = Get-Sha256HashString -FilePath $dlPayloadTmp
+    $dlWrongHash = 'sha256:' + ('0' * 64)
+
+    $dlListener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $dlListener.Start()
+    $dlPort = ([System.Net.IPEndPoint]$dlListener.LocalEndpoint).Port
+    $dlBaseUrl = "http://127.0.0.1:$dlPort"
+
+    $dlPs = [powershell]::Create()
+    $dlPs.AddScript({
+        param($listener, $payload)
+        while ($true) {
+            try {
+                $client = $listener.AcceptTcpClient()
+            } catch { break }
+            try {
+                $stream = $client.GetStream()
+                $buf = New-Object byte[] 4096
+                $n = $stream.Read($buf, 0, $buf.Length)
+                $reqText = [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Max(0, $n))
+                $path = '/'
+                $m = [regex]::Match($reqText, '^GET\s+(\S+)\s+HTTP/')
+                if ($m.Success) { $path = $m.Groups[1].Value }
+
+                if ($path -eq '/truncated') {
+                    $hdr = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 10000`r`nConnection: close`r`n`r`n")
+                    $stream.Write($hdr, 0, $hdr.Length)
+                    $part = [System.Text.Encoding]::ASCII.GetBytes('only-a-few-bytes')
+                    $stream.Write($part, 0, $part.Length)
+                    $stream.Flush()
+                } elseif ($path -eq '/empty') {
+                    $hdr = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 0`r`nConnection: close`r`n`r`n")
+                    $stream.Write($hdr, 0, $hdr.Length)
+                    $stream.Flush()
+                } elseif ($path -eq '/no-cl') {
+                    $hdr = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nConnection: close`r`n`r`n")
+                    $stream.Write($hdr, 0, $hdr.Length)
+                    $stream.Write($payload, 0, $payload.Length)
+                    $stream.Flush()
+                } else {
+                    $hdr = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($payload.Length)`r`nConnection: close`r`n`r`n")
+                    $stream.Write($hdr, 0, $hdr.Length)
+                    $stream.Write($payload, 0, $payload.Length)
+                    $stream.Flush()
+                }
+            } catch {
+            } finally {
+                try { $client.Close() } catch { }
+            }
+        }
+    }).AddArgument($dlListener).AddArgument($dlPayloadBytes) | Out-Null
+    $dlAsync = $dlPs.BeginInvoke()
+
+    try {
+        # 42a. Truncated download rejected and partial file deleted
+        $dlOut1 = Join-Path $tempRoot 'dl_trunc.dll'
+        $dlErr1 = ''
+        try { Invoke-DownloadFile -Url "$dlBaseUrl/truncated" -DestinationPath $dlOut1 } catch { $dlErr1 = $_.Exception.Message }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($dlErr1)) '42a: Truncated download (Content-Length mismatch) is rejected'
+        Assert-True (-not (Test-Path -LiteralPath $dlOut1)) '42a: Partial truncated file is deleted'
+
+        # 42b. Empty download rejected and partial file deleted
+        $dlOut2 = Join-Path $tempRoot 'dl_empty.dll'
+        $dlErr2 = ''
+        try { Invoke-DownloadFile -Url "$dlBaseUrl/empty" -DestinationPath $dlOut2 } catch { $dlErr2 = $_.Exception.Message }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($dlErr2)) '42b: Empty download is rejected'
+        Assert-True (-not (Test-Path -LiteralPath $dlOut2)) '42b: Empty file is deleted'
+
+        # 42c. Wrong ExpectedSize rejected and partial file deleted
+        $dlOut3 = Join-Path $tempRoot 'dl_wrongsize.dll'
+        $dlErr3 = ''
+        try { Invoke-DownloadFile -Url "$dlBaseUrl/good" -DestinationPath $dlOut3 -ExpectedSize ($dlPayloadBytes.Length + 50) } catch { $dlErr3 = $_.Exception.Message }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($dlErr3)) '42c: Wrong ExpectedSize is rejected'
+        Assert-True (-not (Test-Path -LiteralPath $dlOut3)) '42c: File with wrong ExpectedSize is deleted'
+
+        # 42d. Wrong ExpectedSha256 rejected and partial file deleted
+        $dlOut4 = Join-Path $tempRoot 'dl_wronghash.dll'
+        $dlErr4 = ''
+        try { Invoke-DownloadFile -Url "$dlBaseUrl/good" -DestinationPath $dlOut4 -ExpectedSha256 $dlWrongHash } catch { $dlErr4 = $_.Exception.Message }
+        Assert-True ($dlErr4 -match 'checksum') '42d: Wrong ExpectedSha256 is rejected with checksum message'
+        Assert-True (-not (Test-Path -LiteralPath $dlOut4)) '42d: File with wrong ExpectedSha256 is deleted'
+
+        # 42e. Install-NomnomMod with wrong catalog hash leaves installed mod untouched and creates no backup
+        $dlInstGame = Join-Path $tempRoot 'DlVerifyInstallGame'
+        $dlInstModDir = Join-Path $dlInstGame 'BepInEx\plugins\DlVerifyMod'
+        New-Item -ItemType Directory -Path $dlInstModDir -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $dlInstModDir 'DlVerifyMod.dll') -Content 'original-installed-bytes'
+        $dlBadRec = [pscustomobject]@{
+            Id = 'DlVerifyMod'; DisplayName = 'DlVerifyMod'; Type = 'plugin'; Extends = $null
+            LatestStable = [pscustomobject]@{
+                fileName = 'DlVerifyMod.dll'; version = '2.0.0'; category = 'release'; type = 'plugin'
+                downloadUrl = "$dlBaseUrl/good"; hash = $dlWrongHash
+            }
+            LatestAny = $null
+        }
+        $dlInstErr = ''
+        try { Install-NomnomMod -NomnomRecord $dlBadRec -GameDir $dlInstGame -SkipProcessCheck | Out-Null } catch { $dlInstErr = $_.Exception.Message }
+        Assert-True ($dlInstErr -match 'checksum') '42e: Install-NomnomMod rejects mismatched catalog hash'
+        Assert-Equal 'original-installed-bytes' ([System.IO.File]::ReadAllText((Join-Path $dlInstModDir 'DlVerifyMod.dll'))) '42e: Installed mod untouched after failed hash check'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $script:BackupsDir 'DlVerifyMod'))) '42e: No backup created when download verification fails'
+
+        # 42f. Correct ExpectedSize and ExpectedSha256 (uppercase) accepted
+        $dlOut5 = Join-Path $tempRoot 'dl_good.dll'
+        Invoke-DownloadFile -Url "$dlBaseUrl/good" -DestinationPath $dlOut5 -ExpectedSize $dlPayloadBytes.Length -ExpectedSha256 ($dlGoodHash.ToUpperInvariant())
+        Assert-True (Test-Path -LiteralPath $dlOut5 -PathType Leaf) '42f: Correct size and uppercase sha256 hash accepted'
+
+        # 42g. No Content-Length header accepted
+        $dlOut6 = Join-Path $tempRoot 'dl_nocl.dll'
+        Invoke-DownloadFile -Url "$dlBaseUrl/no-cl" -DestinationPath $dlOut6
+        Assert-True ((Test-Path -LiteralPath $dlOut6 -PathType Leaf) -and (Get-Item -LiteralPath $dlOut6).Length -eq $dlPayloadBytes.Length) '42g: Download with no Content-Length accepted'
+
+        # 42h. Missing or malformed ExpectedSha256 treated as unknown and accepted
+        $dlOut7 = Join-Path $tempRoot 'dl_malformedhash.dll'
+        Invoke-DownloadFile -Url "$dlBaseUrl/good" -DestinationPath $dlOut7 -ExpectedSha256 'sha256:not-64-hex'
+        Assert-True (Test-Path -LiteralPath $dlOut7 -PathType Leaf) '42h: Malformed ExpectedSha256 treated as unknown and accepted'
+        $dlOut8 = Join-Path $tempRoot 'dl_emptyhash.dll'
+        Invoke-DownloadFile -Url "$dlBaseUrl/good" -DestinationPath $dlOut8 -ExpectedSha256 ''
+        Assert-True (Test-Path -LiteralPath $dlOut8 -PathType Leaf) '42h: Missing ExpectedSha256 treated as unknown and accepted'
+    } finally {
+        try { $dlListener.Stop() } catch { }
+        try { $dlPs.EndInvoke($dlAsync) | Out-Null } catch { }
+        try { $dlPs.Dispose() } catch { }
     }
 
     Write-Host ''

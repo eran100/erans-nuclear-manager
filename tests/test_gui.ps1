@@ -533,6 +533,70 @@ public class TestModPlugin { public void Awake() {} }
     Assert-True (-not (Test-Path -LiteralPath $localLoosePath)) 'LocalLoose.dll deleted from plugins'
     Assert-True ([string]::IsNullOrWhiteSpace([string]$uLoose.backupPath) -and -not (Test-Path -LiteralPath (Join-Path $localDir 'backups\LocalLoose.dll'))) 'LocalLoose.dll uninstall does not create a backup'
 
+    Write-Host 'Testing /api/backups createdAt from folder name & /api/rollback saved backup message...' -ForegroundColor Cyan
+    Assert-True ($html -match 'saved as a backup first') 'Served ui.html rollback dialog states current version is saved first'
+    $rbGuiModDir = Join-Path $mockGame 'BepInEx\plugins\GuiRollbackMod'
+    New-Item -ItemType Directory -Path $rbGuiModDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $rbGuiModDir 'GuiRollbackMod.dll'), 'gui-rb-v2', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rbGuiModDir 'meta.json'), '{"id":"GuiRollbackMod","artifact":{"version":"2.0.0"}}', $utf8NoBom)
+    $rbGuiBakDir = Join-Path $localDir 'backups\GuiRollbackMod\20260315-143025-123'
+    $rbGuiLegacyDir = Join-Path $localDir 'backups\GuiRollbackMod\legacy-snap'
+    New-Item -ItemType Directory -Path $rbGuiBakDir, $rbGuiLegacyDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $rbGuiBakDir 'GuiRollbackMod.dll'), 'gui-rb-v1', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rbGuiBakDir 'meta.json'), '{"id":"GuiRollbackMod","artifact":{"version":"1.0.0"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $rbGuiLegacyDir 'GuiRollbackMod.dll'), 'gui-rb-v0', $utf8NoBom)
+    # Set LastWriteTime on the timestamped folder to a completely different date to prove createdAt uses the folder name
+    (Get-Item -LiteralPath $rbGuiBakDir).LastWriteTime = [datetime]::new(2020, 1, 2, 3, 4, 5)
+    (Get-Item -LiteralPath $rbGuiLegacyDir).LastWriteTime = [datetime]::new(2021, 6, 7, 8, 9, 10)
+
+    $baksRes = Invoke-RestMethod -Uri "$baseUrl/api/backups?id=GuiRollbackMod" -Headers $hdr -TimeoutSec 10
+    $tsBak = @($baksRes.backups | Where-Object { $_.name -eq '20260315-143025-123' }) | Select-Object -First 1
+    $legBak = @($baksRes.backups | Where-Object { $_.name -eq 'legacy-snap' }) | Select-Object -First 1
+    Assert-Equal '2026-03-15 14:30:25' $tsBak.createdAt '/api/backups parses createdAt from yyyyMMdd-HHmmss-fff folder name (not LastWriteTime)'
+    Assert-Equal '2021-06-07 08:09:10' $legBak.createdAt '/api/backups falls back to LastWriteTime when folder name does not parse'
+
+    $rbGuiRes = Invoke-RestMethod -Uri "$baseUrl/api/rollback" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"id":"GuiRollbackMod","backupName":"20260315-143025-123"}' -TimeoutSec 10
+    Assert-True ([bool]$rbGuiRes.ok) 'POST /api/rollback succeeds for GuiRollbackMod'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$rbGuiRes.savedBackupName)) 'POST /api/rollback returns savedBackupName'
+    Assert-True ($rbGuiRes.message -like "*$($rbGuiRes.savedBackupName)*") 'POST /api/rollback message names the saved previous version backup'
+
+    Write-Host 'Testing settingsFiles in /api/status (none, one, nested, Blueprinter skipping addons\, loose file)...' -ForegroundColor Cyan
+    $cfgNoneDir = Join-Path $mockGame 'BepInEx\plugins\CfgNoneMod'
+    $cfgOneDir = Join-Path $mockGame 'BepInEx\plugins\CfgOneMod'
+    $cfgNestedDir = Join-Path $mockGame 'BepInEx\plugins\CfgNestedMod'
+    $cfgBpDir = Join-Path $mockGame 'BepInEx\plugins\com.nikkorap.blueprinter'
+    $cfgBpAddonDir = Join-Path $cfgBpDir 'addons\CfgAddonMod'
+    New-Item -ItemType Directory -Path $cfgNoneDir, $cfgOneDir, (Join-Path $cfgNestedDir 'sub'), $cfgBpAddonDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $cfgNoneDir 'meta.json'), '{"id":"CfgNoneMod","artifact":{"version":"1.0.0"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgOneDir 'meta.json'), '{"id":"CfgOneMod","artifact":{"version":"1.0.0"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgOneDir 'only.cfg'), 'k=v', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgNestedDir 'meta.json'), '{"id":"CfgNestedMod","artifact":{"version":"1.0.0"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgNestedDir 'top.cfg'), 'a=1', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgNestedDir 'sub\deep.cfg'), 'b=2', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgBpDir 'meta.json'), '{"id":"com.nikkorap.blueprinter","artifact":{"version":"1.0.0"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgBpDir 'bp.cfg'), 'bp=1', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgBpAddonDir 'meta.json'), '{"id":"CfgAddonMod","artifact":{"version":"1.0.0","type":"addon"}}', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $cfgBpAddonDir 'addon.cfg'), 'ad=1', $utf8NoBom)
+    $cfgLoosePath = Join-Path $mockGame 'BepInEx\plugins\CfgLoose.dll'
+    [System.IO.File]::WriteAllText($cfgLoosePath, 'loose-bytes', $utf8NoBom)
+
+    $cfgRawResp = Invoke-WebRequest -Uri "$baseUrl/api/status" -Headers $hdr -UseBasicParsing -TimeoutSec 15
+    $cfgRawJson = [string]$cfgRawResp.Content
+    $cfgStatus = $cfgRawJson | ConvertFrom-Json
+    $mNone = @($cfgStatus.mods | Where-Object { $_.id -eq 'CfgNoneMod' }) | Select-Object -First 1
+    $mOne = @($cfgStatus.mods | Where-Object { $_.id -eq 'CfgOneMod' }) | Select-Object -First 1
+    $mNested = @($cfgStatus.mods | Where-Object { $_.id -eq 'CfgNestedMod' }) | Select-Object -First 1
+    $mBp = @($cfgStatus.mods | Where-Object { $_.id -eq 'com.nikkorap.blueprinter' }) | Select-Object -First 1
+    $mLoose = @($cfgStatus.mods | Where-Object { $_.id -eq 'CfgLoose.dll' }) | Select-Object -First 1
+
+    Assert-True ($null -ne $mNone.PSObject.Properties['settingsFiles'] -and @($mNone.settingsFiles).Count -eq 0) 'Mod with no .cfg files has empty settingsFiles'
+    Assert-True ($cfgRawJson -match '"id"\s*:\s*"CfgOneMod"[\s\S]*?"settingsFiles"\s*:\s*\[\s*"only\.cfg"\s*\]') 'Mod with 1 .cfg file serializes settingsFiles as a JSON array'
+    Assert-Equal 2 @($mNested.settingsFiles).Count 'Mod with nested .cfg files returns both paths'
+    Assert-True ((@($mNested.settingsFiles) -contains 'top.cfg') -and (@($mNested.settingsFiles) -contains 'sub\deep.cfg')) 'Nested settingsFiles includes top.cfg and sub\deep.cfg'
+    Assert-Equal 1 @($mBp.settingsFiles).Count 'Blueprinter settingsFiles skips addons\ subfolder'
+    Assert-Equal 'bp.cfg' @($mBp.settingsFiles)[0] 'Blueprinter settingsFiles contains only bp.cfg'
+    Assert-True ($null -ne $mLoose.PSObject.Properties['settingsFiles'] -and @($mLoose.settingsFiles).Count -eq 0) 'Loose single-file mod has empty settingsFiles'
+
     Write-Host 'Testing /api/shutdown...' -ForegroundColor Cyan
     $shutRes = Invoke-RestMethod -Uri "$baseUrl/api/shutdown" -Method Post -Headers $hdr -TimeoutSec 5
     Assert-True ([bool]$shutRes.ok) 'POST /api/shutdown returned ok=true'

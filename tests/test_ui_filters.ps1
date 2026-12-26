@@ -202,6 +202,19 @@ $testJs = @'
   const msgGh = buildUninstallConfirmMessage(installed.find(m => m.id === 'beta'), installed);
   assert(!msgGh.includes('WARNING:'), 'Normal GitHub mod does not show warning');
 
+  // 13. Uninstall confirmation settingsFiles warning (0, 1, 2, and 7 files)
+  const msgCfg0 = buildUninstallConfirmMessage({ id: 'c0', displayName: 'Cfg0', source: 'NOMM', repo: 'o/r', nomnomVersion: '1.0.0', settingsFiles: [] }, []);
+  assert(!msgCfg0.includes('settings file'), '0 settings files omits settings-file paragraph');
+
+  const msgCfg1 = buildUninstallConfirmMessage({ id: 'c1', displayName: 'Cfg1', source: 'NOMM', repo: 'o/r', nomnomVersion: '1.0.0', settingsFiles: ['only.cfg'] }, []);
+  assert(msgCfg1.includes('1 settings file') && msgCfg1.includes('only.cfg') && !msgCfg1.includes('BepInEx\\config'), '1 settings file names file, uses singular, and does not mention BepInEx\\config');
+
+  const msgCfg2 = buildUninstallConfirmMessage({ id: 'c2', displayName: 'Cfg2', source: 'Local', settingsFiles: ['a.cfg', 'sub\\b.cfg'] }, []);
+  assert(msgCfg2.startsWith(WARN_PREFIX) && msgCfg2.includes('2 settings files') && msgCfg2.includes('a.cfg, sub\\b.cfg') && msgCfg2.includes('local\\kept-maps\\'), '2 settings files on Local mod keeps custom/local warning, kept-maps text, and names both .cfg files');
+
+  const msgCfg7 = buildUninstallConfirmMessage({ id: 'c7', displayName: 'Cfg7', source: 'NOMM', repo: 'o/r', nomnomVersion: '1.0.0', settingsFiles: ['f1.cfg', 'f2.cfg', 'f3.cfg', 'f4.cfg', 'f5.cfg', 'f6.cfg', 'f7.cfg'] }, []);
+  assert(msgCfg7.includes('7 settings files') && msgCfg7.includes('f1.cfg, f2.cfg, f3.cfg, f4.cfg, f5.cfg') && msgCfg7.includes('and 2 more') && !msgCfg7.includes('f6.cfg'), '7 settings files lists first 5 names and "and 2 more"');
+
   document.getElementById('test-results').textContent = JSON.stringify(results);
 })();
 '@

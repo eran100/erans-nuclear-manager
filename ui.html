@@ -1658,7 +1658,7 @@
     <button type="button" class="ghost" data-close="rollbackDialog">Close</button>
   </div>
   <div class="modal-body">
-    <div class="hint">Select a previous backup snapshot to restore.</div>
+    <div class="hint">Select a previous backup snapshot to restore. Your current version is saved as a backup first.</div>
     <div class="radio-list" id="rollbackList"></div>
   </div>
   <div class="modal-foot">
@@ -2276,11 +2276,25 @@
       || Boolean(rec.hasVersionMismatch)
       || (!String(rec.repo || '').trim() && !String(rec.nomnomVersion || '').trim());
     const tail = `This removes the mod without creating a backup. Any custom maps (maps\\ or *.nomapz) will still be kept in local\\kept-maps\\ and put back automatically if you reinstall this mod.`;
+    const cfgFiles = (Array.isArray(rec.settingsFiles) ? rec.settingsFiles : (rec.settingsFiles ? [rec.settingsFiles] : []))
+      .map(f => String(f || '').trim())
+      .filter(Boolean);
+    let cfgPara = '';
+    if (cfgFiles.length > 0) {
+      const shown = cfgFiles.slice(0, 5);
+      const extra = cfgFiles.length - shown.length;
+      const listText = extra > 0 ? `${shown.join(', ')}, and ${extra} more` : shown.join(', ');
+      if (cfgFiles.length === 1) {
+        cfgPara = `\n\nThis also deletes 1 settings file inside the mod's folder: ${listText}. Copy it somewhere else first if you want to keep it.`;
+      } else {
+        cfgPara = `\n\nThis also deletes ${cfgFiles.length} settings files inside the mod's folder: ${listText}. Copy them somewhere else first if you want to keep them.`;
+      }
+    }
     if (!needsWarn) {
-      return `Uninstall "${dName}"?\n\n${tail}`;
+      return `Uninstall "${dName}"?\n\n${tail}${cfgPara}`;
     }
     const verText = ver ? ` (version ${ver})` : '';
-    return `WARNING: The manager can't download this exact version again. Uninstalling deletes it for good. To keep it, press Cancel and disable it instead.\n\nUninstall "${dName}"${verText}?\n\n${tail}`;
+    return `WARNING: The manager can't download this exact version again. Uninstalling deletes it for good. To keep it, press Cancel and disable it instead.\n\nUninstall "${dName}"${verText}?\n\n${tail}${cfgPara}`;
   }
   // === MOD_LIST_LOGIC_END ===
 

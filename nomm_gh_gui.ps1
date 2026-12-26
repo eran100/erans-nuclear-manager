@@ -442,6 +442,25 @@ function Build-StatusPayload {
         $dlCount = if ($null -ne $item.NomnomRecord) { [int]$item.NomnomRecord.DownloadCount } else { 0 }
         $clientSrv = if ($null -ne $item.NomnomRecord) { [string]$item.NomnomRecord.IsClientOrServer } else { '' }
         $aiFlag = if ($null -ne $item.NomnomRecord) { [string]$item.NomnomRecord.IsAiAssisted } else { '' }
+        $cfgList = New-Object System.Collections.Generic.List[string]
+        $modKindVal = [string](Get-ObjectProperty -Object $m -Name 'Kind' -Default 'folder')
+        $modFolderVal = [string](Get-ObjectProperty -Object $m -Name 'FolderPath' -Default '')
+        if ($modKindVal -ne 'file' -and -not [string]::IsNullOrWhiteSpace($modFolderVal)) {
+            try {
+                if (Test-Path -LiteralPath $modFolderVal -PathType Container) {
+                    $rootFull = [System.IO.Path]::GetFullPath($modFolderVal).TrimEnd('\', '/')
+                    $prefixLen = $rootFull.Length + 1
+                    $cfgItems = @(Get-ChildItem -LiteralPath $modFolderVal -Recurse -File -Filter '*.cfg' -ErrorAction SilentlyContinue)
+                    foreach ($cf in ($cfgItems | Sort-Object FullName)) {
+                        $rel = [System.IO.Path]::GetFullPath($cf.FullName).Substring($prefixLen)
+                        $parts = @($rel -split '[\\/]')
+                        if ($m.Id -ieq $script:BlueprinterId -and $parts.Count -gt 1 -and $parts[0] -ieq 'addons') { continue }
+                        $cfgList.Add($rel)
+                    }
+                }
+            } catch { }
+        }
+        $settingsFilesArr = [object[]]$cfgList.ToArray()
         $mods.Add([ordered]@{
             id                 = [string]$m.Id
             displayName        = $displayName
@@ -455,7 +474,7 @@ function Build-StatusPayload {
             isClientOrServer   = $clientSrv
             isAiAssisted       = $aiFlag
             source             = [string]$m.Source
-            kind               = [string](Get-ObjectProperty -Object $m -Name 'Kind' -Default 'folder')
+            kind               = $modKindVal
             location           = [string]$m.Location
             type               = [string]$m.Type
             repo               = $repoDisplay
@@ -479,6 +498,7 @@ function Build-StatusPayload {
             assetPattern       = [string]$m.AssetPattern
             nomnomId           = $nommTargetId
             backupCount        = (Get-ModBackupCount -ModId $m.Id)
+            settingsFiles      = $settingsFilesArr
         })
     }
 
@@ -768,11 +788,17 @@ try {
                             $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $selectedAsset.Name)
                             try {
                                 & $emit "Downloading $($selectedAsset.Name) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
-                                Invoke-DownloadFile -Url $selectedAsset.Url -DestinationPath $tmpFile
+                                Invoke-DownloadFile -Url $selectedAsset.Url -DestinationPath $tmpFile -ExpectedSize ([long](Get-ObjectProperty -Object $selectedAsset -Name 'Size' -Default 0))
                                 Assert-GameNotRunning -Action 'updating mods'
                                 & $emit "Backing up $($m.Id) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
                                 $updGhMeta = if ($m.Source -eq 'GitHub') { Get-ObjectProperty -Object $m -Name 'ConfigEntry' -Default $null } else { $null }
-                                $updBackupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $script:GuiConfig.maxBackupsPerMod -GitHubMetadata $updGhMeta)
+                                $updBackupPath = ''
+                                if (Test-Path -LiteralPath $m.FolderPath) {
+                                    $updBackupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $script:GuiConfig.maxBackupsPerMod -GitHubMetadata $updGhMeta)
+                                    if ([string]::IsNullOrWhiteSpace($updBackupPath)) {
+                                        throw "Failed to create backup before updating '$($m.Id)'."
+                                    }
+                                }
                                 & $emit "Installing $($m.Id) $($rel.Version) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
                                 $updNotices = New-Object System.Collections.Generic.List[string]
                                 $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $selectedAsset.Name -TargetFolder $m.FolderPath -ModId $m.Id -BackupPath $updBackupPath -Notices $updNotices
@@ -948,7 +974,7 @@ try {
                 $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $picked.Name)
                 try {
                     & $emit "Downloading $($picked.Name)..." 2 4
-                    Invoke-DownloadFile -Url $picked.Url -DestinationPath $tmpFile
+                    Invoke-DownloadFile -Url $picked.Url -DestinationPath $tmpFile -ExpectedSize ([long](Get-ObjectProperty -Object $picked -Name 'Size' -Default 0))
                     if ($autoDetectType -and $null -eq $existingNomnom) {
                         $verified = Test-ModAssetIsBlueprinterAddon -AssetPath $tmpFile -AssetFileName $picked.Name -GameDir $script:ResolvedGameDir
                         if ($verified.Confidence -eq 'high' -and $verified.Type -ne $modType) {
@@ -1358,9 +1384,15 @@ try {
                 if (Test-Path -LiteralPath $dir -PathType Container) {
                     $snaps = @(Get-ChildItem -LiteralPath $dir -Directory | Sort-Object Name -Descending)
                     foreach ($s in $snaps) {
+                        $parsedDt = [datetime]::MinValue
+                        $createdAt = if ([datetime]::TryParseExact($s.Name, 'yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsedDt)) {
+                            $parsedDt.ToString('yyyy-MM-dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+                        } else {
+                            $s.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+                        }
                         $list.Add([ordered]@{
                             name      = [string]$s.Name
-                            createdAt = $s.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+                            createdAt = $createdAt
                         })
                     }
                 }
@@ -1386,15 +1418,19 @@ try {
                 }
                 try {
                     $rbRes = Invoke-ModRollback -Mod $match -BackupPath $backupPath -Config $script:GuiConfig -GameDir $script:ResolvedGameDir
+                    $savedName = [string](Get-ObjectProperty -Object $rbRes -Name 'SavedBackupName' -Default '')
                     $msg = "Restored '$($match.Id)' from $backupName."
+                    if (-not [string]::IsNullOrWhiteSpace($savedName)) {
+                        $msg = "$msg Your previous version was saved as $savedName."
+                    }
                     if ($null -ne $rbRes.KeptMaps -and -not [string]::IsNullOrWhiteSpace($rbRes.KeptMaps.Message)) {
                         $msg = "$msg $($rbRes.KeptMaps.Message)"
                     }
                     if (-not [string]::IsNullOrWhiteSpace($rbRes.Warning)) {
                         $msg = "$msg Warning: $($rbRes.Warning)"
                     }
-                    Write-AppLog -Message "Rolled back '$($match.Id)' to backup $backupName"
-                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; message = $msg; warning = $rbRes.Warning })
+                    Write-AppLog -Message "Rolled back '$($match.Id)' to backup $backupName (saved previous version as $savedName)"
+                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; message = $msg; warning = $rbRes.Warning; savedBackupName = $savedName })
                 } catch {
                     Write-JsonResponse -Response $res -StatusCode 409 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
                 }

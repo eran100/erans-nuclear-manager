@@ -708,12 +708,18 @@ function Invoke-DownloadFile {
     param(
         [Parameter(Mandatory = $true)][string]$Url,
         [Parameter(Mandatory = $true)][string]$DestinationPath,
-        [int]$TimeoutSeconds = 120
+        [int]$TimeoutSeconds = 120,
+        [long]$ExpectedSize = 0,
+        [string]$ExpectedSha256 = ''
     )
     $parent = Split-Path -Parent $DestinationPath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
+    $rawName = [System.IO.Path]::GetFileName($DestinationPath)
+    $displayName = $rawName -replace '^nomm-gh-[0-9a-fA-F]{32}-', ''
+    if ([string]::IsNullOrWhiteSpace($displayName)) { $displayName = $rawName }
+
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.Method = 'GET'
     $req.UserAgent = "Erans-Nuclear-Manager/$script:ToolVersion"
@@ -723,15 +729,41 @@ function Invoke-DownloadFile {
     $response = $null
     $inStream = $null
     $outStream = $null
+    $contentLength = [long]-1
+    $downloadSucceeded = $false
     try {
         $response = [System.Net.HttpWebResponse]$req.GetResponse()
+        $contentLength = [long]$response.ContentLength
         $inStream = $response.GetResponseStream()
         $outStream = [System.IO.File]::Create($DestinationPath)
         $inStream.CopyTo($outStream)
+        $downloadSucceeded = $true
     } finally {
         if ($null -ne $outStream) { $outStream.Dispose() }
         if ($null -ne $inStream) { $inStream.Dispose() }
         if ($null -ne $response) { $response.Dispose() }
+        if (-not $downloadSucceeded -and (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $actualSize = if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) { [long](Get-Item -LiteralPath $DestinationPath).Length } else { [long]0 }
+    if ($actualSize -le 0 -or ($contentLength -ge 0 -and $actualSize -ne $contentLength) -or ($ExpectedSize -gt 0 -and $actualSize -ne $ExpectedSize)) {
+        if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+        }
+        throw "The download of $displayName was incomplete. Nothing was changed. Try again."
+    }
+
+    $trimmedHash = if ($null -ne $ExpectedSha256) { $ExpectedSha256.Trim() } else { '' }
+    if ($trimmedHash -match '(?i)^sha256:[0-9a-f]{64}$') {
+        $actualHash = Get-Sha256HashString -FilePath $DestinationPath
+        if ($actualHash -ine $trimmedHash) {
+            if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+                Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+            }
+            throw "The file for $displayName does not match the catalog's checksum. Nothing was changed."
+        }
     }
 }
 
@@ -1969,12 +2001,80 @@ function Remove-NonPreservedItems {
     return $hasPreserved
 }
 
+function Get-BackupBinarySignature {
+    param([Parameter(Mandatory = $true)][string]$BackupDir)
+    try {
+        $rootFull = [System.IO.Path]::GetFullPath($BackupDir).TrimEnd('\', '/')
+        $prefixLen = $rootFull.Length + 1
+        $bins = @(Get-ChildItem -LiteralPath $BackupDir -Recurse -File -Force -ErrorAction Stop | Where-Object {
+            $_.Extension -ieq '.dll' -or $_.Extension -ieq '.nobp'
+        })
+        if ($bins.Count -eq 0) { return '' }
+        $parts = New-Object System.Collections.Generic.List[string]
+        foreach ($f in ($bins | Sort-Object { [System.IO.Path]::GetFullPath($_.FullName).Substring($prefixLen).ToLowerInvariant() })) {
+            $rel = ([System.IO.Path]::GetFullPath($f.FullName).Substring($prefixLen) -replace '\\', '/').ToLowerInvariant()
+            $h = Get-Sha256HashString -FilePath $f.FullName
+            $parts.Add("$rel=$h")
+        }
+        return ($parts.ToArray() -join '|')
+    } catch {
+        return ''
+    }
+}
+
+function Test-BackupIsOwnBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [Parameter(Mandatory = $true)][string]$ModId
+    )
+    try {
+        $metaPath = Join-Path $BackupDir 'meta.json'
+        $sidecarPath = "$BackupDir.json"
+        $hasMeta = Test-Path -LiteralPath $metaPath -PathType Leaf
+        $hasSidecar = Test-Path -LiteralPath $sidecarPath -PathType Leaf
+        if (-not $hasMeta -and -not $hasSidecar) {
+            return $true
+        }
+
+        $recordedVer = ''
+        if ($hasMeta) {
+            $meta = Read-JsonFile -Path $metaPath
+            if ($null -eq $meta) { return $true }
+            $metaArt = Get-ObjectProperty -Object $meta -Name 'artifact'
+            if ($null -ne $metaArt) {
+                $recordedVer = [string](Get-ObjectProperty -Object $metaArt -Name 'version' -Default '')
+            }
+            if ([string]::IsNullOrWhiteSpace($recordedVer)) {
+                $recordedVer = [string](Get-ObjectProperty -Object $meta -Name 'version' -Default '')
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($recordedVer) -and $hasSidecar) {
+            $sidecar = Read-JsonFile -Path $sidecarPath
+            if ($null -eq $sidecar) { return $true }
+            $recordedVer = [string](Get-ObjectProperty -Object $sidecar -Name 'installedVersion' -Default '')
+            if ([string]::IsNullOrWhiteSpace($recordedVer)) {
+                $recordedVer = [string](Get-ObjectProperty -Object $sidecar -Name 'installedTag' -Default '')
+            }
+        }
+
+        $dllMeta = Get-PluginDllMetadata -FolderPath $BackupDir -ModId $ModId
+        if ($null -ne $dllMeta) {
+            $cb = Test-CustomBuildMismatch -MetaVersion $recordedVer -DllMeta $dllMeta
+            if ([bool]$cb.IsCustomBuild) { return $true }
+        }
+        return $false
+    } catch {
+        return $true
+    }
+}
+
 function Backup-ModFolder {
     param(
         [Parameter(Mandatory = $true)][string]$ModId,
         [Parameter(Mandatory = $true)][string]$FolderPath,
         [int]$MaxBackups = 3,
-        $GitHubMetadata = $null
+        $GitHubMetadata = $null,
+        [string]$ProtectedBackupPath = ''
     )
     if (-not (Test-Path -LiteralPath $FolderPath)) { return $null }
     Ensure-LocalDirs
@@ -1985,32 +2085,95 @@ function Backup-ModFolder {
     }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
     $dest = Join-Path $modBackupRoot $stamp
-    New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
-    if (Test-Path -LiteralPath $FolderPath -PathType Leaf) {
-        $leafName = [System.IO.Path]::GetFileName($FolderPath)
-        Copy-Item -LiteralPath $FolderPath -Destination (Join-Path $dest $leafName) -Force
-    } else {
-        # Copy everything except Blueprinter's addons\ and large user maps (maps\, *.nomapz)
-        Copy-ModFolderFiltered -SourceDir $FolderPath -DestDir $dest -ModId $ModId
-    }
+    try {
+        New-Item -ItemType Directory -Path $dest -Force -ErrorAction Stop | Out-Null
 
-    if ($null -ne $GitHubMetadata) {
-        $sidecar = [ordered]@{
-            installedVersion = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedVersion' -Default '')
-            installedTag     = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedTag' -Default '')
-            installedAsset   = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedAsset' -Default '')
-            downloadUrl      = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'downloadUrl' -Default '')
+        if (Test-Path -LiteralPath $FolderPath -PathType Leaf) {
+            $leafName = [System.IO.Path]::GetFileName($FolderPath)
+            Copy-Item -LiteralPath $FolderPath -Destination (Join-Path $dest $leafName) -Force -ErrorAction Stop
+        } else {
+            # Copy everything except Blueprinter's addons\ and large user maps (maps\, *.nomapz)
+            Copy-ModFolderFiltered -SourceDir $FolderPath -DestDir $dest -ModId $ModId
         }
-        Save-JsonFile -Path "$dest.json" -Object $sidecar -Depth 4
+
+        if ($null -ne $GitHubMetadata) {
+            $sidecar = [ordered]@{
+                installedVersion = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedVersion' -Default '')
+                installedTag     = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedTag' -Default '')
+                installedAsset   = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedAsset' -Default '')
+                downloadUrl      = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'downloadUrl' -Default '')
+            }
+            Save-JsonFile -Path "$dest.json" -Object $sidecar -Depth 4
+        }
+    } catch {
+        if (Test-Path -LiteralPath $dest) {
+            Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath "$dest.json" -PathType Leaf) {
+            Remove-Item -LiteralPath "$dest.json" -Force -ErrorAction SilentlyContinue
+        }
+        throw
     }
 
-    # Prune old backups (and any matching sidecar metadata .json)
+    # Prune old backups only after the new backup is fully written (and remove matching sidecar .json)
+    $protectedFull = ''
+    if (-not [string]::IsNullOrWhiteSpace($ProtectedBackupPath)) {
+        try { $protectedFull = [System.IO.Path]::GetFullPath($ProtectedBackupPath).TrimEnd('\', '/') } catch { $protectedFull = $ProtectedBackupPath.TrimEnd('\', '/') }
+    }
+    $destFull = [System.IO.Path]::GetFullPath($dest).TrimEnd('\', '/')
     $existing = @(Get-ChildItem -LiteralPath $modBackupRoot -Directory | Sort-Object Name -Descending)
     if ($existing.Count -gt $MaxBackups) {
-        for ($i = $MaxBackups; $i -lt $existing.Count; $i++) {
-            Remove-Item -LiteralPath $existing[$i].FullName -Recurse -Force -ErrorAction SilentlyContinue
-            $sidecarPath = "$($existing[$i].FullName).json"
+        $keepSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        [void]$keepSet.Add($destFull)
+        if ($protectedFull) { [void]$keepSet.Add($protectedFull) }
+
+        $ownBuilds = New-Object System.Collections.Generic.List[object]
+        $ordinary = New-Object System.Collections.Generic.List[object]
+        foreach ($b in $existing) {
+            if (Test-BackupIsOwnBuild -BackupDir $b.FullName -ModId $ModId) {
+                $ownBuilds.Add($b)
+            } else {
+                $ordinary.Add($b)
+            }
+        }
+
+        $ordKept = 0
+        foreach ($b in $ordinary) {
+            $bFull = [System.IO.Path]::GetFullPath($b.FullName).TrimEnd('\', '/')
+            if ($ordKept -lt $MaxBackups) {
+                [void]$keepSet.Add($bFull)
+                $ordKept++
+            }
+        }
+
+        $seenSigs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        $ownKept = 0
+        foreach ($b in $ownBuilds) {
+            $bFull = [System.IO.Path]::GetFullPath($b.FullName).TrimEnd('\', '/')
+            $sig = Get-BackupBinarySignature -BackupDir $b.FullName
+            $isMustKeep = ($bFull -ieq $destFull) -or ($protectedFull -and $bFull -ieq $protectedFull)
+            if ($isMustKeep) {
+                [void]$keepSet.Add($bFull)
+                if ($sig) { [void]$seenSigs.Add($sig) }
+                $ownKept++
+                continue
+            }
+            if ($sig -and $seenSigs.Contains($sig)) {
+                continue
+            }
+            if ($ownKept -lt $MaxBackups) {
+                [void]$keepSet.Add($bFull)
+                if ($sig) { [void]$seenSigs.Add($sig) }
+                $ownKept++
+            }
+        }
+
+        foreach ($b in $existing) {
+            $bFull = [System.IO.Path]::GetFullPath($b.FullName).TrimEnd('\', '/')
+            if ($keepSet.Contains($bFull)) { continue }
+            Remove-Item -LiteralPath $b.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $sidecarPath = "$($b.FullName).json"
             if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) {
                 Remove-Item -LiteralPath $sidecarPath -Force -ErrorAction SilentlyContinue
             }
@@ -2280,12 +2443,54 @@ function Invoke-ModRollback {
         [switch]$SkipProcessCheck
     )
     Assert-GameNotRunning -Action 'rolling back mods' -SkipProcessCheck:$SkipProcessCheck
-    Restore-ModBackup -ModId $Mod.Id -BackupPath $BackupPath -TargetFolder $Mod.FolderPath
+    if (-not (Test-Path -LiteralPath $BackupPath -PathType Container)) {
+        throw "Backup folder not found: $BackupPath"
+    }
+    Assert-FilesUnlocked -TargetPath $Mod.FolderPath -ModId $Mod.Id -SkipPreservedUserData -Action 'rollback'
 
-    $warning = ''
     $modSource = [string](Get-ObjectProperty -Object $Mod -Name 'Source' -Default '')
+    $ghEntry = $null
     if ($modSource -eq 'GitHub') {
         $ghEntry = @($Config.githubMods | Where-Object { $_ -and $_.name -ieq $Mod.Id }) | Select-Object -First 1
+        if ($null -eq $ghEntry) {
+            $ghEntry = Get-ObjectProperty -Object $Mod -Name 'ConfigEntry' -Default $null
+        }
+    }
+
+    $maxBaks = [int](Get-ObjectProperty -Object $Config -Name 'maxBackupsPerMod' -Default 3)
+    $wasLeaf = Test-Path -LiteralPath $Mod.FolderPath -PathType Leaf
+    $savedBackupPath = [string](Backup-ModFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath -MaxBackups $maxBaks -GitHubMetadata $ghEntry -ProtectedBackupPath $BackupPath)
+    if ([string]::IsNullOrWhiteSpace($savedBackupPath)) {
+        throw "Could not back up the current version of '$($Mod.Id)' before rollback. Nothing was changed."
+    }
+    $savedBackupName = [System.IO.Path]::GetFileName($savedBackupPath)
+
+    try {
+        Restore-ModBackup -ModId $Mod.Id -BackupPath $BackupPath -TargetFolder $Mod.FolderPath
+    } catch {
+        $origErr = $_.Exception.Message
+        $recoverErr = ''
+        try {
+            if ($wasLeaf -and -not (Test-Path -LiteralPath $Mod.FolderPath -PathType Leaf)) {
+                $leafFile = Join-Path $savedBackupPath ([System.IO.Path]::GetFileName($Mod.FolderPath))
+                if (Test-Path -LiteralPath $leafFile -PathType Leaf) {
+                    Copy-Item -LiteralPath $leafFile -Destination $Mod.FolderPath -Force -ErrorAction Stop
+                }
+            } else {
+                $recoverFailed = New-Object System.Collections.Generic.List[string]
+                Restore-ModBackup -ModId $Mod.Id -BackupPath $savedBackupPath -TargetFolder $Mod.FolderPath -ContinueOnLocked -FailedItems $recoverFailed
+                if ($recoverFailed.Count -gt 0) {
+                    $recoverErr = " Could not restore locked item(s): $($recoverFailed -join ', ')."
+                }
+            }
+        } catch {
+            $recoverErr = " Automatic recovery also hit an error: $($_.Exception.Message)"
+        }
+        throw "Rollback of '$($Mod.Id)' failed: $origErr Your previous version was saved at '$savedBackupPath' and put back.$recoverErr"
+    }
+
+    $warning = ''
+    if ($modSource -eq 'GitHub') {
         if ($null -ne $ghEntry) {
             $sidecarPath = "$BackupPath.json"
             $sidecar = if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) { Read-JsonFile -Path $sidecarPath } else { $null }
@@ -2319,9 +2524,11 @@ function Invoke-ModRollback {
     }
 
     return [pscustomobject]@{
-        Id       = $Mod.Id
-        Warning  = $warning
-        KeptMaps = $keptMapsRes
+        Id              = $Mod.Id
+        Warning         = $warning
+        KeptMaps        = $keptMapsRes
+        SavedBackupPath = $savedBackupPath
+        SavedBackupName = $savedBackupName
     }
 }
 
@@ -2587,6 +2794,9 @@ function Invoke-NommHandoff {
     $handoffBackup = ''
     if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
         $handoffBackup = [string](Backup-ModFolder -ModId $GitHubMod.Id -FolderPath $GitHubMod.FolderPath -MaxBackups $MaxBackups -GitHubMetadata (Get-ObjectProperty -Object $GitHubMod -Name 'ConfigEntry' -Default $null))
+        if ([string]::IsNullOrWhiteSpace($handoffBackup)) {
+            throw "Failed to create backup before migrating '$($GitHubMod.Id)'."
+        }
     }
 
     # Move/rename folder to official NOMM path if different
@@ -2630,7 +2840,8 @@ function Invoke-NommHandoff {
         if ([string]::IsNullOrWhiteSpace($tmpFile)) {
             $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $artFileName)
             $cleanupTmp = $true
-            Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile
+            $artHash = [string](Get-ObjectProperty -Object $nomnomArt -Name 'hash' -Default '')
+            Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile -ExpectedSha256 $artHash
         }
         try {
             Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
@@ -2811,7 +3022,8 @@ function Install-NomnomMod {
         if ($null -ne $ProgressCallback) {
             & $ProgressCallback ("Downloading {0}..." -f $artFileName) 1 3 $NomnomRecord.Id
         }
-        Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile
+        $artHash = [string](Get-ObjectProperty -Object $art -Name 'hash' -Default '')
+        Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile -ExpectedSha256 $artHash
     }
 
     try {
@@ -4497,6 +4709,9 @@ function Invoke-ModPackApply {
                     if (Test-Path -LiteralPath $lm.FolderPath -PathType Container) {
                         $lmGhMeta = if ($lm.Source -eq 'GitHub') { Get-ObjectProperty -Object $lm -Name 'ConfigEntry' -Default $null } else { $null }
                         $backupPath = [string](Backup-ModFolder -ModId $lm.Id -FolderPath $lm.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $lmGhMeta)
+                        if ([string]::IsNullOrWhiteSpace($backupPath)) {
+                            throw "Failed to create backup before updating '$($lm.Id)'."
+                        }
                     }
                     if ($lm.Location -eq 'disabled') {
                         Set-ModEnabledState -Mod $lm -Enable $true -GameDir $GameDir -SkipProcessCheck | Out-Null
@@ -4508,6 +4723,9 @@ function Invoke-ModPackApply {
                         continue
                     }
                     $backupPath = [string](Backup-ModFolder -ModId $modId -FolderPath $targetFolder -MaxBackups $Config.maxBackupsPerMod)
+                    if ([string]::IsNullOrWhiteSpace($backupPath)) {
+                        throw "Failed to create backup before replacing '$modId'."
+                    }
                 }
 
                 Assert-GameNotRunning -Action 'applying a mod pack' -SkipProcessCheck:$SkipProcessCheck
@@ -4641,7 +4859,10 @@ function Invoke-ModPackApply {
                                 throw "Blocked path outside target folder: '$relPath'."
                             }
                             if (Test-Path -LiteralPath $destFile -PathType Leaf) {
-                                Backup-ModFolder -ModId $bId -FolderPath $destFile -MaxBackups $Config.maxBackupsPerMod | Out-Null
+                                $bFileBackup = [string](Backup-ModFolder -ModId $bId -FolderPath $destFile -MaxBackups $Config.maxBackupsPerMod)
+                                if ([string]::IsNullOrWhiteSpace($bFileBackup)) {
+                                    throw "Failed to create backup before replacing '$bId'."
+                                }
                             }
                             $zipKey = ("local-mods/$bId/$relPath").ToLowerInvariant()
                             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entryMap[$zipKey], $destFile, $true)
@@ -4657,6 +4878,9 @@ function Invoke-ModPackApply {
                             $bBackup = ''
                             if ($existed) {
                                 $bBackup = [string](Backup-ModFolder -ModId $bId -FolderPath $targetFolder -MaxBackups $Config.maxBackupsPerMod)
+                                if ([string]::IsNullOrWhiteSpace($bBackup)) {
+                                    throw "Failed to create backup before replacing '$bId'."
+                                }
                             } else {
                                 New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
                             }
@@ -5052,10 +5276,16 @@ function Invoke-UpdateWorkflow {
                 Assert-GameNotRunning -Action 'updating mods'
                 $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $asset.Name)
                 try {
-                    Invoke-DownloadFile -Url $asset.Url -DestinationPath $tmpFile
+                    Invoke-DownloadFile -Url $asset.Url -DestinationPath $tmpFile -ExpectedSize ([long](Get-ObjectProperty -Object $asset -Name 'Size' -Default 0))
                     Assert-GameNotRunning -Action 'updating mods'
                     $cliGhMeta = if ($m.Source -eq 'GitHub') { Get-ObjectProperty -Object $m -Name 'ConfigEntry' -Default $null } else { $null }
-                    $backupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $cliGhMeta)
+                    $backupPath = ''
+                    if (Test-Path -LiteralPath $m.FolderPath) {
+                        $backupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $cliGhMeta)
+                        if ([string]::IsNullOrWhiteSpace($backupPath)) {
+                            throw "Failed to create backup before updating '$($m.Id)'."
+                        }
+                    }
                     $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $asset.Name -TargetFolder $m.FolderPath -ModId $m.Id -BackupPath $backupPath
 
                     if ($m.Source -eq 'NOMM') {
@@ -5173,7 +5403,7 @@ function Invoke-AddGitHubModWorkflow {
     $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $asset.Name)
     try {
         Write-Host ("Downloading {0} ({1})..." -f $asset.Name, $ghRel.Version) -ForegroundColor Cyan
-        Invoke-DownloadFile -Url $asset.Url -DestinationPath $tmpFile
+        Invoke-DownloadFile -Url $asset.Url -DestinationPath $tmpFile -ExpectedSize ([long](Get-ObjectProperty -Object $asset -Name 'Size' -Default 0))
         if (-not $manualOverride -and $null -eq $existingNomnom) {
             $verified = Test-ModAssetIsBlueprinterAddon -AssetPath $tmpFile -AssetFileName $asset.Name -GameDir $script:ResolvedGameDir
             if ($verified.Confidence -eq 'high' -and $verified.Type -ne $modType) {
@@ -5369,7 +5599,8 @@ function Invoke-RollbackMenu {
         return
     }
     $rbRes = Invoke-ModRollback -Mod $match -BackupPath $snaps[$sn - 1].FullName -Config $Config -GameDir $script:ResolvedGameDir
-    Write-Host ("Restored '{0}' from backup {1}!" -f $match.Id, $snaps[$sn - 1].Name) -ForegroundColor Green
+    $rbSavedNote = if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty -Object $rbRes -Name 'SavedBackupName' -Default ''))) { " Your previous version was saved as $($rbRes.SavedBackupName)." } else { '' }
+    Write-Host ("Restored '{0}' from backup {1}!{2}" -f $match.Id, $snaps[$sn - 1].Name, $rbSavedNote) -ForegroundColor Green
     if ($null -ne $rbRes.KeptMaps -and -not [string]::IsNullOrWhiteSpace($rbRes.KeptMaps.Message)) {
         Write-Host ("  {0}" -f $rbRes.KeptMaps.Message) -ForegroundColor Green
     }
