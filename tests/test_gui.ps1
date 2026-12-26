@@ -400,6 +400,7 @@ try {
     Write-Host 'Testing managed local mods via GUI API & HTML...' -ForegroundColor Cyan
     Assert-True (-not ($html -match 'id="unmanagedBox"')) 'HTML no longer contains separate unmanagedBox section'
     Assert-True ($html -match 'data-filter="local"') 'HTML contains Local filter tab'
+    Assert-True ($html -match "else if \(m\.source === 'Local'\)" -and $html -match 'uninstallInstalledMod\(m, uninstBtn\)') 'HTML renders inline Uninstall action button for Local mods'
 
     $localFolderDir = Join-Path $mockGame 'BepInEx\plugins\LocalFolderMod'
     New-Item -ItemType Directory -Path $localFolderDir -Force | Out-Null

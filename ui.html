@@ -1054,9 +1054,10 @@
   .row-action { flex-shrink: 0; }
 
   .mod-cell-wrap { display: flex; align-items: center; gap: 10px; }
-  .mod-clickable { cursor: pointer; text-align: left; background: none; border: none; padding: 0; color: inherit; font: inherit; display: block; min-width: 0; white-space: normal; }
+  .mod-clickable { cursor: pointer; text-align: left; background: none; border: none; padding: 0; color: inherit; font: inherit; display: block; flex: 1; width: 100%; min-width: 0; white-space: normal; }
   .mod-clickable:hover .mod-name { color: var(--text-blue); text-decoration: underline; }
   .mod-clickable:hover { background: none; border: none; }
+  #modTableBody tr { cursor: pointer; }
 
   /* Mod Details Modal */
   dialog.details-dialog {
@@ -2080,7 +2081,7 @@
       const nm = document.createElement('div');
       nm.className = 'mod-name';
       nm.textContent = dName;
-      if (m.description) nm.title = m.description;
+      nm.title = m.description || 'Click for mod details';
       const lh = state.logHealth && state.logHealth[m.id];
       if (lh && lh.hasRuntimeErrors) {
         const eb = document.createElement('span');
@@ -2186,10 +2187,24 @@
         rmBtn.textContent = 'Remove';
         rmBtn.addEventListener('click', () => removeGhMod(m));
         actWrap.appendChild(rmBtn);
+      } else if (m.source === 'Local') {
+        const uninstBtn = document.createElement('button');
+        uninstBtn.type = 'button';
+        uninstBtn.className = 'icon-btn danger-text';
+        uninstBtn.textContent = 'Uninstall';
+        uninstBtn.title = 'Uninstall local mod (saves a backup in local\\backups\\ first)';
+        uninstBtn.addEventListener('click', () => uninstallInstalledMod(m, uninstBtn));
+        actWrap.appendChild(uninstBtn);
       }
 
       tdAct.appendChild(actWrap);
       tr.appendChild(tdAct);
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, label, a')) return;
+        const sel = window.getSelection ? String(window.getSelection()) : '';
+        if (sel) return;
+        openModDetails(m, true);
+      });
       tbody.appendChild(tr);
     });
 
@@ -2415,6 +2430,47 @@
       addLog(msg, 'ok');
       showToast(msg, 'ok');
       await refreshStatus();
+    }
+  }
+
+  async function uninstallInstalledMod(mod, triggerBtn, opts = {}) {
+    const dName = getModDisplayName(mod);
+    const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first.`);
+    if (!ok) return false;
+    const origLabel = triggerBtn ? triggerBtn.textContent : 'Uninstall';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Removing...';
+    }
+    try {
+      const res = await api('/api/mod/uninstall', { method: 'POST', body: { id: mod.id } });
+      if (!res.ok) {
+        addLog(`Uninstall failed for ${dName}: ${res.error}`, 'err');
+        showToast(res.error, 'err', 4800);
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origLabel;
+        }
+        return false;
+      }
+      mod.installed = false;
+      if (state.catalog) {
+        const catItem = state.catalog.find(c => (c.id || '').toLowerCase() === (mod.id || '').toLowerCase());
+        if (catItem) catItem.installed = false;
+      }
+      addLog(res.message, 'ok');
+      showToast(res.message, 'ok');
+      if (opts.closeDetails) $('detailsDialog').close();
+      await refreshStatus();
+      if (state.catalog) renderCatalog();
+      return true;
+    } catch (err) {
+      showToast(`Uninstall error: ${err.message}`, 'err', 4800);
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origLabel;
+      }
+      return false;
     }
   }
 
@@ -2955,247 +3011,225 @@
 
   async function openModDetails(mod, isFromInstalled = false) {
     const reqToken = ++state.detailsToken;
-    const dName = getModDisplayName(mod);
-    $('detailsTitle').textContent = dName;
-
-    const banner = $('detailsBanner');
-    const safeImg = sanitizeHttpUrl(mod.imageUrl);
-    if (safeImg) {
-      banner.src = safeImg;
-      banner.hidden = false;
-      banner.onerror = () => { banner.hidden = true; };
-    } else {
-      banner.hidden = true;
-      banner.removeAttribute('src');
-    }
-
-    const metaRow = $('detailsMetaRow');
-    metaRow.replaceChildren();
-    const typeBadge = document.createElement('span');
-    typeBadge.className = 'badge loc' + (mod.type === 'addon' ? ' gh' : '');
-    typeBadge.textContent = mod.type === 'addon' ? 'Blueprinter Addon' : 'Plugin';
-    metaRow.appendChild(typeBadge);
-
-    if (mod.source === 'Local') {
-      const locBadge = document.createElement('span');
-      locBadge.className = 'badge local';
-      locBadge.textContent = mod.kind === 'file' ? 'Local (file)' : 'Local (folder)';
-      metaRow.appendChild(locBadge);
-    }
-
-    if (mod.isClientOrServer) {
-      const cs = document.createElement('span');
-      cs.className = 'badge loc';
-      cs.textContent = mod.isClientOrServer;
-      metaRow.appendChild(cs);
-    }
-    if (mod.isAiAssisted && mod.isAiAssisted.toLowerCase() === 'true') {
-      const ai = document.createElement('span');
-      ai.className = 'badge pinned';
-      ai.textContent = 'AI-Assisted';
-      metaRow.appendChild(ai);
-    }
-    if (mod.isCustomBuild) {
-      const cb = document.createElement('span');
-      cb.className = 'badge custom-build';
-      cb.textContent = 'Custom build';
-      cb.title = formatCustomBuildTooltip(mod);
-      metaRow.appendChild(cb);
-    }
-    const infoParts = [];
-    if (mod.authors) infoParts.push(`by ${mod.authors}`);
-    if (mod.contributors) infoParts.push(`Contributors: ${mod.contributors}`);
-    if (mod.downloadCount > 0) infoParts.push(`${formatDownloads(mod.downloadCount)} downloads`);
-    const verText = mod.version || mod.installedVersion || mod.nomnomVersion;
-    if (verText) infoParts.push(`v${verText}`);
-    if (mod.isCustomBuild) {
-      const dllTag = [mod.dllPluginName, mod.dllPluginVersion].filter(Boolean).join(' ');
-      if (dllTag) infoParts.push(`DLL: ${dllTag}`);
-      if (mod.dllProductVersion) infoParts.push(`ProductVersion: ${mod.dllProductVersion}`);
-      if (mod.metaVersion) infoParts.push(`meta.json: ${mod.metaVersion}`);
-    }
-    if (mod.gameVersion) infoParts.push(`Game ${mod.gameVersion}`);
-    if (infoParts.length > 0) {
-      const s = document.createElement('span');
-      s.textContent = infoParts.join(' · ');
-      metaRow.appendChild(s);
-    }
-
-    // Links
-    const linksRow = $('detailsLinks');
-    linksRow.replaceChildren();
-    const seenUrls = new Set();
-    const addLink = (label, rawUrl) => {
-      const safe = sanitizeHttpUrl(rawUrl);
-      if (!safe || seenUrls.has(safe.toLowerCase())) return;
-      seenUrls.add(safe.toLowerCase());
-      const a = document.createElement('a');
-      a.className = 'link-pill';
-      a.href = safe;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = `${label} ↗`;
-      linksRow.appendChild(a);
-    };
-    if (mod.repo) {
-      addLink('GitHub Repo', `https://github.com/${mod.repo}`);
-      addLink('Releases', `https://github.com/${mod.repo}/releases`);
-    }
     let infoReadmeUrl = '';
-    asArray(mod.urls).forEach(u => {
-      if (!u || !u.url) return;
-      if (!infoReadmeUrl && /readme|info/i.test(u.name || '')) infoReadmeUrl = u.url;
-      addLink(u.name || 'Link', u.url);
-    });
-    linksRow.hidden = linksRow.childElementCount === 0;
-
-    // Tags
-    const tagsRow = $('detailsTags');
-    tagsRow.replaceChildren();
-    asArray(mod.tags).filter(t => t && t.toLowerCase() !== 'mod').forEach(t => {
-      const chip = document.createElement('span');
-      chip.className = 'tag-chip';
-      chip.textContent = t;
-      tagsRow.appendChild(chip);
-    });
-    tagsRow.hidden = tagsRow.childElementCount === 0;
-
-    $('detailsDesc').textContent = mod.description || (mod.source === 'Local' ? 'Local mod managed from your BepInEx folders (not linked to NOMNOM or GitHub).' : 'No description provided.');
-
-    // Reset Compatibility panel & wire buttons
-    const compatPanel = $('detailsCompatPanel');
-    compatPanel.hidden = true;
-    compatPanel.replaceChildren();
-
-    // Footer install / uninstall / installed state
-    const installedIds = getInstalledIdSet();
-    const isInst = isFromInstalled || mod.installed || installedIds.has((mod.id || '').toLowerCase());
-    const hasPendingUpdate = isInst && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
-    const instBadge = $('detailsInstalledBadge');
-    const instBtn = $('detailsInstallBtn');
-    const uninstBtn = $('detailsUninstallBtn');
-    const checkBtn = $('btnCheckCompat');
-    const scanInstBtn = $('btnScanInstalledCompat');
-
-    checkBtn.disabled = false;
-    checkBtn.hidden = false;
-    checkBtn.textContent = hasPendingUpdate ? 'Check Update Compatibility' : 'Check Compatibility';
-    scanInstBtn.hidden = !hasPendingUpdate;
-    scanInstBtn.disabled = false;
-
-    const buildDetailsScanPayload = (mode) => ({
-      modId: mod.id || '',
-      targetMode: mode,
-      displayName: dName,
-      repo: mod.repo || '',
-      downloadUrl: mod.downloadUrl || '',
-      targetVersion: mode === 'update' ? (mod.githubVersion || mod.nomnomVersion || '') : (mod.version || mod.installedVersion || mod.nomnomVersion || ''),
-      gameVersion: mod.gameVersion || '',
-      dependencies: asArray(mod.dependencies),
-      extends: asArray(mod.extends),
-      incompatibilities: asArray(mod.incompatibilities)
-    });
-
-    checkBtn.onclick = () => {
-      const mode = hasPendingUpdate ? 'update' : (isInst ? 'installed' : 'catalog');
-      runCompatScan(compatPanel, buildDetailsScanPayload(mode), [checkBtn, scanInstBtn]);
-    };
-    scanInstBtn.onclick = () => {
-      runCompatScan(compatPanel, buildDetailsScanPayload('installed'), [checkBtn, scanInstBtn]);
-    };
-
-    // If a valid saved scan exists for this exact game build & mod version, show it immediately!
-    const savedCompat = getValidCompatEntry(mod, isFromInstalled);
-    const lh = isInst && state.logHealth && state.logHealth[mod.id];
-    if (savedCompat && savedCompat.report) {
-      renderCompatReport(compatPanel, savedCompat.report, true);
-      if (!hasPendingUpdate || savedCompat.targetMode === 'update') {
-        checkBtn.textContent = hasPendingUpdate ? 'Re-check Update' : 'Re-check Compatibility';
-      }
-    } else if (lh && lh.hasRuntimeErrors) {
-      compatPanel.hidden = false;
-      const head = document.createElement('div');
-      head.className = 'compat-head';
-      const b = document.createElement('span');
-      b.className = 'badge compat-badge-broken';
-      b.textContent = lh.criticalCount > 0 ? 'Runtime Crash in Last Log' : 'Runtime Error in Last Log';
-      head.appendChild(b);
-      const hint = document.createElement('span');
-      hint.className = 'hint';
-      hint.textContent = `${lh.errorCount} error(s) in BepInEx\\LogOutput.log — click Check Compatibility for full scan.`;
-      head.appendChild(hint);
-      compatPanel.appendChild(head);
-      if (asArray(lh.snippets).length > 0) {
-        const pre = document.createElement('div');
-        pre.className = 'compat-tech';
-        const code = document.createElement('code');
-        code.textContent = asArray(lh.snippets)[0];
-        pre.appendChild(code);
-        compatPanel.appendChild(pre);
-      }
-    }
-
-    instBadge.hidden = !isInst;
-    instBtn.hidden = isInst || !mod.id;
-    uninstBtn.hidden = !isInst || !mod.id;
-
-    if (!isInst && mod.id) {
-      instBtn.disabled = false;
-      instBtn.textContent = 'Install Mod';
-      instBtn.onclick = async () => {
-        await installFromCatalog(mod, instBtn);
-        if (mod.installed) {
-          instBtn.hidden = true;
-          instBadge.hidden = false;
-          uninstBtn.hidden = false;
-        }
-      };
-    } else if (isInst && mod.id) {
-      uninstBtn.disabled = false;
-      uninstBtn.textContent = 'Uninstall';
-      uninstBtn.onclick = async () => {
-        const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first.`);
-        if (!ok) return;
-        uninstBtn.disabled = true;
-        uninstBtn.textContent = 'Removing...';
-        try {
-          const res = await api('/api/mod/uninstall', { method: 'POST', body: { id: mod.id } });
-          if (!res.ok) {
-            addLog(`Uninstall failed for ${dName}: ${res.error}`, 'err');
-            showToast(res.error, 'err', 4800);
-            uninstBtn.disabled = false;
-            uninstBtn.textContent = 'Uninstall';
-            return;
-          }
-          mod.installed = false;
-          if (state.catalog) {
-            const catItem = state.catalog.find(c => (c.id || '').toLowerCase() === (mod.id || '').toLowerCase());
-            if (catItem) catItem.installed = false;
-          }
-          addLog(res.message, 'ok');
-          showToast(res.message, 'ok');
-          $('detailsDialog').close();
-          await refreshStatus();
-          if (state.catalog) renderCatalog();
-        } catch (err) {
-          showToast(`Uninstall error: ${err.message}`, 'err', 4800);
-          uninstBtn.disabled = false;
-          uninstBtn.textContent = 'Uninstall';
-        }
-      };
-    }
-
-    // Auto-load README
     const readmeBox = $('detailsReadme');
     const readmeSrc = $('detailsReadmeSource');
-    readmeSrc.hidden = true;
-    readmeBox.replaceChildren();
-    const loadingP = document.createElement('div');
-    loadingP.className = 'hint';
-    loadingP.textContent = (mod.repo || infoReadmeUrl) ? 'Loading README from GitHub...' : 'No GitHub repository linked for this mod.';
-    readmeBox.appendChild(loadingP);
+    try {
+      const dName = getModDisplayName(mod);
+      $('detailsTitle').textContent = dName;
 
-    $('detailsDialog').showModal();
+      const banner = $('detailsBanner');
+      const safeImg = sanitizeHttpUrl(mod.imageUrl);
+      if (safeImg) {
+        banner.src = safeImg;
+        banner.hidden = false;
+        banner.onerror = () => { banner.hidden = true; };
+      } else {
+        banner.hidden = true;
+        banner.removeAttribute('src');
+      }
+
+      const metaRow = $('detailsMetaRow');
+      metaRow.replaceChildren();
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'badge loc' + (mod.type === 'addon' ? ' gh' : '');
+      typeBadge.textContent = mod.type === 'addon' ? 'Blueprinter Addon' : 'Plugin';
+      metaRow.appendChild(typeBadge);
+
+      if (mod.source === 'Local') {
+        const locBadge = document.createElement('span');
+        locBadge.className = 'badge local';
+        locBadge.textContent = mod.kind === 'file' ? 'Local (file)' : 'Local (folder)';
+        metaRow.appendChild(locBadge);
+      }
+
+      if (mod.isClientOrServer) {
+        const cs = document.createElement('span');
+        cs.className = 'badge loc';
+        cs.textContent = mod.isClientOrServer;
+        metaRow.appendChild(cs);
+      }
+      if (mod.isAiAssisted && String(mod.isAiAssisted).toLowerCase() === 'true') {
+        const ai = document.createElement('span');
+        ai.className = 'badge pinned';
+        ai.textContent = 'AI-Assisted';
+        metaRow.appendChild(ai);
+      }
+      if (mod.isCustomBuild) {
+        const cb = document.createElement('span');
+        cb.className = 'badge custom-build';
+        cb.textContent = 'Custom build';
+        cb.title = formatCustomBuildTooltip(mod);
+        metaRow.appendChild(cb);
+      }
+      const infoParts = [];
+      if (mod.authors) infoParts.push(`by ${mod.authors}`);
+      if (mod.contributors) infoParts.push(`Contributors: ${mod.contributors}`);
+      if (mod.downloadCount > 0) infoParts.push(`${formatDownloads(mod.downloadCount)} downloads`);
+      const verText = mod.version || mod.installedVersion || mod.nomnomVersion;
+      if (verText) infoParts.push(`v${verText}`);
+      if (mod.isCustomBuild) {
+        const dllTag = [mod.dllPluginName, mod.dllPluginVersion].filter(Boolean).join(' ');
+        if (dllTag) infoParts.push(`DLL: ${dllTag}`);
+        if (mod.dllProductVersion) infoParts.push(`ProductVersion: ${mod.dllProductVersion}`);
+        if (mod.metaVersion) infoParts.push(`meta.json: ${mod.metaVersion}`);
+      }
+      if (mod.gameVersion) infoParts.push(`Game ${mod.gameVersion}`);
+      if (infoParts.length > 0) {
+        const s = document.createElement('span');
+        s.textContent = infoParts.join(' · ');
+        metaRow.appendChild(s);
+      }
+
+      // Links
+      const linksRow = $('detailsLinks');
+      linksRow.replaceChildren();
+      const seenUrls = new Set();
+      const addLink = (label, rawUrl) => {
+        const safe = sanitizeHttpUrl(rawUrl);
+        if (!safe || seenUrls.has(safe.toLowerCase())) return;
+        seenUrls.add(safe.toLowerCase());
+        const a = document.createElement('a');
+        a.className = 'link-pill';
+        a.href = safe;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = `${label} ↗`;
+        linksRow.appendChild(a);
+      };
+      if (mod.repo) {
+        addLink('GitHub Repo', `https://github.com/${mod.repo}`);
+        addLink('Releases', `https://github.com/${mod.repo}/releases`);
+      }
+      asArray(mod.urls).forEach(u => {
+        if (!u || !u.url) return;
+        if (!infoReadmeUrl && /readme|info/i.test(u.name || '')) infoReadmeUrl = u.url;
+        addLink(u.name || 'Link', u.url);
+      });
+      linksRow.hidden = linksRow.childElementCount === 0;
+
+      // Tags
+      const tagsRow = $('detailsTags');
+      tagsRow.replaceChildren();
+      asArray(mod.tags).filter(t => t && String(t).toLowerCase() !== 'mod').forEach(t => {
+        const chip = document.createElement('span');
+        chip.className = 'tag-chip';
+        chip.textContent = String(t);
+        tagsRow.appendChild(chip);
+      });
+      tagsRow.hidden = tagsRow.childElementCount === 0;
+
+      $('detailsDesc').textContent = mod.description || (mod.source === 'Local' ? 'Local mod managed from your BepInEx folders (not linked to NOMNOM or GitHub).' : 'No description provided.');
+
+      // Reset Compatibility panel & wire buttons
+      const compatPanel = $('detailsCompatPanel');
+      compatPanel.hidden = true;
+      compatPanel.replaceChildren();
+
+      // Footer install / uninstall / installed state
+      const installedIds = getInstalledIdSet();
+      const isInst = isFromInstalled || mod.installed || installedIds.has((mod.id || '').toLowerCase());
+      const hasPendingUpdate = isInst && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
+      const instBadge = $('detailsInstalledBadge');
+      const instBtn = $('detailsInstallBtn');
+      const uninstBtn = $('detailsUninstallBtn');
+      const checkBtn = $('btnCheckCompat');
+      const scanInstBtn = $('btnScanInstalledCompat');
+
+      checkBtn.disabled = false;
+      checkBtn.hidden = false;
+      checkBtn.textContent = hasPendingUpdate ? 'Check Update Compatibility' : 'Check Compatibility';
+      scanInstBtn.hidden = !hasPendingUpdate;
+      scanInstBtn.disabled = false;
+
+      const buildDetailsScanPayload = (mode) => ({
+        modId: mod.id || '',
+        targetMode: mode,
+        displayName: dName,
+        repo: mod.repo || '',
+        downloadUrl: mod.downloadUrl || '',
+        targetVersion: mode === 'update' ? (mod.githubVersion || mod.nomnomVersion || '') : (mod.version || mod.installedVersion || mod.nomnomVersion || ''),
+        gameVersion: mod.gameVersion || '',
+        dependencies: asArray(mod.dependencies),
+        extends: asArray(mod.extends),
+        incompatibilities: asArray(mod.incompatibilities)
+      });
+
+      checkBtn.onclick = () => {
+        const mode = hasPendingUpdate ? 'update' : (isInst ? 'installed' : 'catalog');
+        runCompatScan(compatPanel, buildDetailsScanPayload(mode), [checkBtn, scanInstBtn]);
+      };
+      scanInstBtn.onclick = () => {
+        runCompatScan(compatPanel, buildDetailsScanPayload('installed'), [checkBtn, scanInstBtn]);
+      };
+
+      // If a valid saved scan exists for this exact game build & mod version, show it immediately!
+      const savedCompat = getValidCompatEntry(mod, isFromInstalled);
+      const lh = isInst && state.logHealth && state.logHealth[mod.id];
+      if (savedCompat && savedCompat.report) {
+        renderCompatReport(compatPanel, savedCompat.report, true);
+        if (!hasPendingUpdate || savedCompat.targetMode === 'update') {
+          checkBtn.textContent = hasPendingUpdate ? 'Re-check Update' : 'Re-check Compatibility';
+        }
+      } else if (lh && lh.hasRuntimeErrors) {
+        compatPanel.hidden = false;
+        const head = document.createElement('div');
+        head.className = 'compat-head';
+        const b = document.createElement('span');
+        b.className = 'badge compat-badge-broken';
+        b.textContent = lh.criticalCount > 0 ? 'Runtime Crash in Last Log' : 'Runtime Error in Last Log';
+        head.appendChild(b);
+        const hint = document.createElement('span');
+        hint.className = 'hint';
+        hint.textContent = `${lh.errorCount} error(s) in BepInEx\\LogOutput.log — click Check Compatibility for full scan.`;
+        head.appendChild(hint);
+        compatPanel.appendChild(head);
+        if (asArray(lh.snippets).length > 0) {
+          const pre = document.createElement('div');
+          pre.className = 'compat-tech';
+          const code = document.createElement('code');
+          code.textContent = asArray(lh.snippets)[0];
+          pre.appendChild(code);
+          compatPanel.appendChild(pre);
+        }
+      }
+
+      instBadge.hidden = !isInst;
+      instBtn.hidden = isInst || !mod.id;
+      uninstBtn.hidden = !isInst || !mod.id;
+
+      if (!isInst && mod.id) {
+        instBtn.disabled = false;
+        instBtn.textContent = 'Install Mod';
+        instBtn.onclick = async () => {
+          await installFromCatalog(mod, instBtn);
+          if (mod.installed) {
+            instBtn.hidden = true;
+            instBadge.hidden = false;
+            uninstBtn.hidden = false;
+          }
+        };
+      } else if (isInst && mod.id) {
+        uninstBtn.disabled = false;
+        uninstBtn.textContent = 'Uninstall';
+        uninstBtn.onclick = () => uninstallInstalledMod(mod, uninstBtn, { closeDetails: true });
+      }
+
+      // Auto-load README
+      readmeSrc.hidden = true;
+      readmeBox.replaceChildren();
+      const loadingP = document.createElement('div');
+      loadingP.className = 'hint';
+      loadingP.textContent = (mod.repo || infoReadmeUrl) ? 'Loading README from GitHub...' : 'No GitHub repository linked for this mod.';
+      readmeBox.appendChild(loadingP);
+
+      const dlg = $('detailsDialog');
+      if (!dlg.open) dlg.showModal();
+    } catch (err) {
+      addLog(`Could not open mod details: ${err && err.message ? err.message : err}`, 'err');
+      showToast(`Could not open mod details: ${err && err.message ? err.message : err}`, 'err', 5000);
+      return;
+    }
 
     if (!mod.repo && !infoReadmeUrl) return;
     try {
