@@ -2019,6 +2019,172 @@ function Backup-ModFolder {
     return $dest
 }
 
+function Get-UninstalledModBackups {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [Parameter(Mandatory = $true)]$Config,
+        $NomnomIndex = $null
+    )
+    $list = New-Object System.Collections.Generic.List[object]
+    if (-not $script:BackupsDir -or -not (Test-Path -LiteralPath $script:BackupsDir -PathType Container)) {
+        return , ([object[]]$list.ToArray())
+    }
+
+    $scanCfg = [pscustomobject]@{
+        includeDisabledPlugins = $true
+        pinnedMods             = Get-ObjectProperty -Object $Config -Name 'pinnedMods' -Default @()
+        modOverrides           = Get-ObjectProperty -Object $Config -Name 'modOverrides' -Default @{}
+        githubMods             = Get-ObjectProperty -Object $Config -Name 'githubMods' -Default @()
+        maxBackupsPerMod       = Get-ObjectProperty -Object $Config -Name 'maxBackupsPerMod' -Default 3
+        nomnomManifestUrl      = Get-ObjectProperty -Object $Config -Name 'nomnomManifestUrl' -Default ''
+        autoHandoffToNomm      = [bool](Get-ObjectProperty -Object $Config -Name 'autoHandoffToNomm' -Default $true)
+    }
+    $installed = Get-InstalledMods -GameDir $GameDir -Config $scanCfg -NomnomIndex $NomnomIndex
+
+    $installedRawIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $installedSafeIds = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($im in (@($installed.NommMods) + @($installed.GitHubMods) + @($installed.LocalMods))) {
+        if ($null -eq $im) { continue }
+        $rawId = [string](Get-ObjectProperty -Object $im -Name 'Id' -Default '')
+        if ([string]::IsNullOrWhiteSpace($rawId)) { continue }
+        [void]$installedRawIds.Add($rawId)
+        [void]$installedSafeIds.Add((Get-SafeFileName -Name $rawId))
+    }
+
+    $backupFolders = @(Get-ChildItem -LiteralPath $script:BackupsDir -Directory -ErrorAction SilentlyContinue)
+    foreach ($folder in $backupFolders) {
+        try {
+            if ($installedSafeIds.Contains($folder.Name)) { continue }
+
+            $subDirs = @(Get-ChildItem -LiteralPath $folder.FullName -Directory -ErrorAction SilentlyContinue)
+            $validSnaps = New-Object System.Collections.Generic.List[object]
+            foreach ($sd in $subDirs) {
+                $parsedDt = [datetime]::MinValue
+                if ([datetime]::TryParseExact($sd.Name, 'yyyyMMdd-HHmmss-fff', [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsedDt)) {
+                    $validSnaps.Add([pscustomobject]@{
+                        Dir  = $sd
+                        Date = $parsedDt
+                    })
+                }
+            }
+            if ($validSnaps.Count -eq 0) { continue }
+
+            $sortedSnaps = @($validSnaps.ToArray() | Sort-Object { $_.Dir.Name } -Descending)
+            $newest = $sortedSnaps[0]
+            $newestDir = $newest.Dir
+            $lastBackupIso = $newest.Date.ToString('yyyy-MM-ddTHH:mm:ss.fff', [System.Globalization.CultureInfo]::InvariantCulture)
+
+            $sidecarPath = "$($newestDir.FullName).json"
+            $hasSidecar = Test-Path -LiteralPath $sidecarPath -PathType Leaf
+            $sidecar = $null
+            if ($hasSidecar) {
+                $sidecar = Read-JsonFile -Path $sidecarPath
+                if ($null -eq $sidecar) {
+                    throw "Backup sidecar metadata is empty: $sidecarPath"
+                }
+            }
+
+            $metaPath = Join-Path $newestDir.FullName 'meta.json'
+            $hasMeta = Test-Path -LiteralPath $metaPath -PathType Leaf
+            $meta = $null
+            if ($hasMeta) {
+                $meta = Read-JsonFile -Path $metaPath
+                if ($null -eq $meta) {
+                    throw "Backup meta.json is empty: $metaPath"
+                }
+            }
+
+            $modId = $folder.Name
+            if ($null -ne $meta) {
+                $metaId = [string](Get-ObjectProperty -Object $meta -Name 'id' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($metaId)) {
+                    $modId = $metaId.Trim()
+                }
+            }
+
+            if ($installedRawIds.Contains($modId) -or $installedSafeIds.Contains((Get-SafeFileName -Name $modId))) {
+                continue
+            }
+
+            $metaArt = if ($null -ne $meta) { Get-ObjectProperty -Object $meta -Name 'artifact' } else { $null }
+            $modType = ''
+            if ($null -ne $metaArt) {
+                $modType = [string](Get-ObjectProperty -Object $metaArt -Name 'type' -Default '')
+            }
+            if ([string]::IsNullOrWhiteSpace($modType) -and $null -ne $meta) {
+                $modType = [string](Get-ObjectProperty -Object $meta -Name 'type' -Default '')
+            }
+            if ($modType -ieq 'addon') {
+                $modType = 'addon'
+            } elseif ($modType -ieq 'plugin') {
+                $modType = 'plugin'
+            } else {
+                $hasNobp = $null -ne (Get-ChildItem -LiteralPath $newestDir.FullName -Recurse -File -Filter '*.nobp' -ErrorAction SilentlyContinue | Select-Object -First 1)
+                $modType = if ($hasNobp) { 'addon' } else { 'plugin' }
+            }
+
+            $source = if ($hasSidecar) { 'GitHub' } elseif ($hasMeta) { 'NOMM' } else { 'Unknown' }
+
+            $version = ''
+            if ($null -ne $sidecar) {
+                $version = [string](Get-ObjectProperty -Object $sidecar -Name 'installedVersion' -Default '')
+                if ([string]::IsNullOrWhiteSpace($version)) {
+                    $version = [string](Get-ObjectProperty -Object $sidecar -Name 'installedTag' -Default '')
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($version) -and $null -ne $metaArt) {
+                $version = [string](Get-ObjectProperty -Object $metaArt -Name 'version' -Default '')
+            }
+
+            $nomnomRec = $null
+            if ($null -ne $NomnomIndex) {
+                $byId = Get-ObjectProperty -Object $NomnomIndex -Name 'ById'
+                if ($null -ne $byId -and $byId.ContainsKey($modId.ToLowerInvariant())) {
+                    $nomnomRec = $byId[$modId.ToLowerInvariant()]
+                }
+            }
+
+            $displayName = if ($null -ne $nomnomRec -and -not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty -Object $nomnomRec -Name 'DisplayName' -Default ''))) {
+                [string]$nomnomRec.DisplayName
+            } elseif ($modId -notmatch '\.') {
+                ([string]$modId -replace '[-_]+', ' ').Trim()
+            } else {
+                [string]$modId
+            }
+
+            $authorsText = ''
+            if ($null -ne $nomnomRec -and @(Get-ObjectProperty -Object $nomnomRec -Name 'Authors' -Default @()).Count -gt 0) {
+                $authorsText = (@($nomnomRec.Authors) -join ', ')
+            } elseif ($null -ne $sidecar) {
+                $scUrl = [string](Get-ObjectProperty -Object $sidecar -Name 'downloadUrl' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($scUrl)) {
+                    $gh = ConvertFrom-GitHubUrl -InputUrl $scUrl
+                    if ($null -ne $gh -and -not [string]::IsNullOrWhiteSpace($gh.Owner)) {
+                        $authorsText = [string]$gh.Owner
+                    }
+                }
+            }
+
+            $list.Add([ordered]@{
+                id          = [string]$modId
+                displayName = [string]$displayName
+                authors     = [string]$authorsText
+                type        = [string]$modType
+                source      = [string]$source
+                version     = [string]$version
+                backupCount = [int]$sortedSnaps.Count
+                lastBackup  = [string]$lastBackupIso
+            })
+        } catch {
+            Write-AppLog -Message ("Skipping broken backup folder '{0}': {1}" -f $folder.Name, $_.Exception.Message) -Level 'WARN'
+            continue
+        }
+    }
+
+    $ordered = @($list.ToArray() | Sort-Object { $_['lastBackup'] } -Descending)
+    return , ([object[]]$ordered)
+}
+
 function Assert-FilesUnlocked {
     param(
         [Parameter(Mandatory = $true)][string]$TargetPath,
@@ -2995,8 +3161,6 @@ function Remove-InstalledMod {
         Assert-FilesUnlocked -TargetPath $Mod.FolderPath -ModId $Mod.Id -Action 'uninstall'
         $keptMapsPath = Move-ModMapsToKeptFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath
         try {
-            $ghMeta = if ($Mod.Source -eq 'GitHub') { Get-ObjectProperty -Object $Mod -Name 'ConfigEntry' -Default $null } else { $null }
-            $backupPath = Backup-ModFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $ghMeta
             Remove-Item -LiteralPath $Mod.FolderPath -Recurse -Force
         } catch {
             $uninstErr = $_.Exception.Message
@@ -4711,6 +4875,7 @@ function Invoke-ModScan {
         Items         = $results
         UnmanagedMods = $installed.UnmanagedMods
         NomnomCount   = $nomnom.Count
+        NomnomIndex   = $nomnom
     }
 }
 

@@ -407,7 +407,7 @@ try {
     $aMeta = Read-JsonFile -Path (Join-Path $catGame 'BepInEx\plugins\com.nikkorap.blueprinter\addons\test.addon\meta.json')
     Assert-Equal 'addon' $aMeta.artifact.type 'Addon meta.json has type addon'
 
-    Write-Host '13. Remove-InstalledMod (safe uninstall + backup + Blueprinter guard)' -ForegroundColor Cyan
+    Write-Host '13. Remove-InstalledMod (safe uninstall without backup + Blueprinter guard)' -ForegroundColor Cyan
     $rmCfg = Get-DefaultConfig
     $rmScan = Get-InstalledMods -GameDir $togGame -Config $rmCfg
     $rmBp = $rmScan.NommMods | Where-Object { $_.Id -eq 'com.nikkorap.blueprinter' }
@@ -421,7 +421,7 @@ try {
     Assert-True $bpRmBlocked 'Blocks uninstalling Blueprinter while addons exist'
     $rmRes = Remove-InstalledMod -Mod $rmPlug -GameDir $togGame -Config $rmCfg -SkipProcessCheck
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $togGame 'BepInEx\plugins\MyPlugin'))) 'Uninstalled plugin folder removed'
-    Assert-True ($null -ne $rmRes.BackupPath -and (Test-Path -LiteralPath $rmRes.BackupPath)) 'Uninstall created safety backup first'
+    Assert-True ($null -eq $rmRes.BackupPath -and -not (Test-Path -LiteralPath (Join-Path $script:BackupsDir (Get-SafeFileName -Name $rmPlug.Id)))) 'Uninstall does not create a backup'
 
     Write-Host '14. AI config, secrets isolation, and Export-PortableZip AI-key exclusion' -ForegroundColor Cyan
     $aiDef = Get-DefaultConfig
@@ -851,11 +851,11 @@ try {
     Assert-Equal 'enabled-addon' $enLooseNobp.Location 'Disabled loose .nobp re-enabled as enabled-addon'
     Assert-True (Test-Path -LiteralPath (Join-Path $locAddons 'LooseAddon.nobp') -PathType Leaf) 'Disabled loose .nobp moved into Blueprinter addons\'
 
-    # Uninstall loose DLL creates backup and deletes file
+    # Uninstall loose DLL deletes file without creating a backup
     $mLooseDll.FolderPath = $enLoose.FolderPath
     $uninstRes = Remove-InstalledMod -Mod $mLooseDll -GameDir $locGame -Config $locCfg -SkipProcessCheck
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $locPlugins 'LooseLocal.dll'))) 'Uninstalled loose DLL removed from plugins'
-    Assert-True ($null -ne $uninstRes.BackupPath -and (Test-Path -LiteralPath (Join-Path $uninstRes.BackupPath 'LooseLocal.dll') -PathType Leaf)) 'Uninstalled loose DLL backed up before removal'
+    Assert-True ($null -eq $uninstRes.BackupPath -and -not (Test-Path -LiteralPath (Join-Path $script:BackupsDir (Get-SafeFileName -Name 'LooseLocal.dll')))) 'Uninstalled loose DLL does not create a backup'
 
     # Export-ModPack includes enabled local mods in unmanagedMods (and excludes disabled ones)
     $locPack = Export-ModPack -GameDir $locGame -Config $locCfg
@@ -2134,6 +2134,144 @@ namespace SyntheticTest {
 
     # Test 7: Another mod's kept maps are never touched
     Assert-Equal 'other-mod-map' ([System.IO.File]::ReadAllText((Join-Path $kmOtherKept 'untouched.nomapz'))) 'Test 7: Other mod kept maps are never touched'
+
+    Write-Host 'Get-UninstalledModBackups (read-only backup discovery)' -ForegroundColor Cyan
+    $ubGame = Join-Path $tempRoot 'UbGame'
+    $ubBackups = Join-Path $tempRoot 'UbBackups'
+    New-Item -ItemType Directory -Path (Join-Path $ubGame 'BepInEx\plugins'), (Join-Path $ubGame 'BepInEx\disabledPlugins'), $ubBackups -Force | Out-Null
+
+    $prevBackupsDir = $script:BackupsDir
+    $script:BackupsDir = $ubBackups
+    try {
+        # Enabled mod with backup (must NOT be listed)
+        $ubEnDir = Join-Path $ubGame 'BepInEx\plugins\EnMod'
+        New-Item -ItemType Directory -Path $ubEnDir -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubEnDir 'meta.json') -Content '{"id":"EnMod","artifact":{"fileName":"EnMod.dll","version":"1.0.0","type":"plugin","downloadUrl":"https://github.com/a/b/releases/download/v1.0.0/EnMod.dll"}}'
+        $ubEnBak = Join-Path $ubBackups 'EnMod\20260110-100000-000'
+        New-Item -ItemType Directory -Path $ubEnBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubEnBak 'meta.json') -Content '{"id":"EnMod","artifact":{"version":"1.0.0","type":"plugin"}}'
+
+        # Disabled mod with backup (must NOT be listed even when includeDisabledPlugins is off)
+        $ubDisDir = Join-Path $ubGame 'BepInEx\disabledPlugins\DisMod'
+        New-Item -ItemType Directory -Path $ubDisDir -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubDisDir 'meta.json') -Content '{"id":"DisMod","artifact":{"fileName":"DisMod.dll","version":"1.1.0","type":"plugin","downloadUrl":"https://github.com/a/c/releases/download/v1.1.0/DisMod.dll"}}'
+        $ubDisBak = Join-Path $ubBackups 'DisMod\20260111-100000-000'
+        New-Item -ItemType Directory -Path $ubDisBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubDisBak 'meta.json') -Content '{"id":"DisMod","artifact":{"version":"1.1.0","type":"plugin"}}'
+
+        # Case-insensitive installed mod (CaseMod installed, backup folder casemod with meta.json CASEMOD)
+        $ubCaseDir = Join-Path $ubGame 'BepInEx\plugins\CaseMod'
+        New-Item -ItemType Directory -Path $ubCaseDir -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubCaseDir 'meta.json') -Content '{"id":"CaseMod","artifact":{"fileName":"CaseMod.dll","version":"1.0.0","type":"plugin","downloadUrl":"https://github.com/a/case/releases/download/v1.0.0/CaseMod.dll"}}'
+        $ubCaseBak = Join-Path $ubBackups 'casemod\20260112-100000-000'
+        New-Item -ItemType Directory -Path $ubCaseBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubCaseBak 'meta.json') -Content '{"id":"CASEMOD","artifact":{"version":"1.0.0","type":"plugin"}}'
+
+        # Uninstalled NOMM mod with 2 backups
+        $ubNommOld = Join-Path $ubBackups 'OldNomm\20260101-080000-000'
+        $ubNommNew = Join-Path $ubBackups 'OldNomm\20260202-123045-123'
+        New-Item -ItemType Directory -Path $ubNommOld, $ubNommNew -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubNommOld 'meta.json') -Content '{"id":"OldNomm","artifact":{"version":"1.0.0","type":"plugin"}}'
+        Write-Utf8NoBom -Path (Join-Path $ubNommNew 'meta.json') -Content '{"id":"OldNomm","artifact":{"version":"1.4.0","type":"plugin"}}'
+
+        # Uninstalled GitHub mod with <stamp>.json sidecar
+        $ubGhBak = Join-Path $ubBackups 'OldGhMod\20260205-091500-500'
+        New-Item -ItemType Directory -Path $ubGhBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubGhBak 'OldGhMod.dll') -Content 'gh-dll'
+        Write-Utf8NoBom -Path "$ubGhBak.json" -Content '{"installedVersion":"2.1.0","installedTag":"v2.1.0","installedAsset":"OldGhMod.dll","downloadUrl":"https://github.com/ghdev/oldgh/releases/download/v2.1.0/OldGhMod.dll"}'
+
+        # Uninstalled loose .dll backup
+        $ubLooseBak = Join-Path $ubBackups 'LooseMod.dll\20260120-110000-000'
+        New-Item -ItemType Directory -Path $ubLooseBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubLooseBak 'LooseMod.dll') -Content 'loose-dll'
+
+        # Uninstalled .nobp addon folder backup
+        $ubNobpBak = Join-Path $ubBackups 'OldPlane\20260125-140000-000'
+        New-Item -ItemType Directory -Path $ubNobpBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubNobpBak 'plane.nobp') -Content 'nobp-bytes'
+
+        # Empty backup folder (no timestamped subfolders) -> skipped
+        New-Item -ItemType Directory -Path (Join-Path $ubBackups 'EmptyBackupMod') -Force | Out-Null
+
+        # Broken meta.json backup -> logged and skipped, no crash
+        $ubBrokenBak = Join-Path $ubBackups 'BrokenMetaMod\20260130-150000-000'
+        New-Item -ItemType Directory -Path $ubBrokenBak -Force | Out-Null
+        Write-Utf8NoBom -Path (Join-Path $ubBrokenBak 'meta.json') -Content '{broken json'
+
+        # Snapshot all backup files & hashes BEFORE scanning
+        $beforeHashes = @{}
+        Get-ChildItem -LiteralPath $ubBackups -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($ubBackups.Length)
+            $beforeHashes[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        }
+
+        $mockNomnom = [pscustomobject]@{
+            ById = @{
+                'oldnomm' = [pscustomobject]@{
+                    Id          = 'OldNomm'
+                    DisplayName = 'Old NOMM Display'
+                    Authors     = @('Alice', 'Bob')
+                }
+            }
+        }
+
+        $ubCfgOff = Get-DefaultConfig
+        $ubCfgOff.includeDisabledPlugins = $false
+        $ubRes = Get-UninstalledModBackups -GameDir $ubGame -Config $ubCfgOff -NomnomIndex $mockNomnom
+
+        Assert-True ($ubRes -is [System.Array]) 'Get-UninstalledModBackups returns an array'
+        Assert-Equal 4 $ubRes.Count 'Lists exactly 4 uninstalled mods (excludes enabled, disabled, case-match, empty, broken)'
+
+        $rNomm = @($ubRes | Where-Object { $_['id'] -eq 'OldNomm' }) | Select-Object -First 1
+        Assert-True ($null -ne $rNomm) 'OldNomm listed'
+        Assert-Equal 'Old NOMM Display' $rNomm['displayName'] 'OldNomm displayName from NOMNOM index'
+        Assert-Equal 'Alice, Bob' $rNomm['authors'] 'OldNomm authors from NOMNOM index'
+        Assert-Equal 'plugin' $rNomm['type'] 'OldNomm type is plugin'
+        Assert-Equal 'NOMM' $rNomm['source'] 'OldNomm source is NOMM'
+        Assert-Equal '1.4.0' $rNomm['version'] 'OldNomm version from newest meta.json'
+        Assert-Equal 2 $rNomm['backupCount'] 'OldNomm backupCount is 2'
+        Assert-Equal '2026-02-02T12:30:45.123' $rNomm['lastBackup'] 'OldNomm lastBackup ISO timestamp'
+
+        $rGh = @($ubRes | Where-Object { $_['id'] -eq 'OldGhMod' }) | Select-Object -First 1
+        Assert-True ($null -ne $rGh) 'OldGhMod listed'
+        Assert-Equal 'plugin' $rGh['type'] 'OldGhMod type is plugin'
+        Assert-Equal 'GitHub' $rGh['source'] 'OldGhMod source is GitHub from sidecar'
+        Assert-Equal '2.1.0' $rGh['version'] 'OldGhMod version from sidecar'
+        Assert-Equal '2026-02-05T09:15:00.500' $rGh['lastBackup'] 'OldGhMod lastBackup ISO timestamp'
+
+        $rLoose = @($ubRes | Where-Object { $_['id'] -eq 'LooseMod.dll' }) | Select-Object -First 1
+        Assert-True ($null -ne $rLoose) 'LooseMod.dll listed'
+        Assert-Equal 'plugin' $rLoose['type'] 'LooseMod.dll type is plugin'
+        Assert-Equal 'Unknown' $rLoose['source'] 'LooseMod.dll source is Unknown (does not guess Local)'
+        Assert-Equal '' $rLoose['version'] 'LooseMod.dll version is blank'
+
+        $rNobp = @($ubRes | Where-Object { $_['id'] -eq 'OldPlane' }) | Select-Object -First 1
+        Assert-True ($null -ne $rNobp) 'OldPlane listed'
+        Assert-Equal 'addon' $rNobp['type'] 'OldPlane detected as addon from .nobp file'
+        Assert-Equal 'Unknown' $rNobp['source'] 'OldPlane source is Unknown'
+        Assert-Equal '' $rNobp['version'] 'OldPlane version is blank'
+
+        Assert-True ($null -eq (@($ubRes | Where-Object { $_['id'] -ieq 'EnMod' -or $_['id'] -ieq 'DisMod' -or $_['id'] -ieq 'CaseMod' -or $_['id'] -ieq 'EmptyBackupMod' -or $_['id'] -ieq 'BrokenMetaMod' }) | Select-Object -First 1)) 'Installed (enabled/disabled/case-match), empty, and broken backups are excluded'
+
+        # Verify backup files and SHA-256 hashes are completely unchanged after scan
+        $afterHashes = @{}
+        Get-ChildItem -LiteralPath $ubBackups -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($ubBackups.Length)
+            $afterHashes[$rel] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        }
+        $hashesMatch = ($beforeHashes.Count -eq $afterHashes.Count)
+        if ($hashesMatch) {
+            foreach ($k in $beforeHashes.Keys) {
+                if (-not $afterHashes.ContainsKey($k) -or $afterHashes[$k] -ne $beforeHashes[$k]) {
+                    $hashesMatch = $false
+                    break
+                }
+            }
+        }
+        Assert-True $hashesMatch 'Backup file list and SHA-256 hashes are identical before and after Get-UninstalledModBackups'
+    } finally {
+        $script:BackupsDir = $prevBackupsDir
+    }
 
     Write-Host ''
     Write-Host ("=== Test Summary: {0} passed, {1} failed ===" -f $passed, $failed) -ForegroundColor $(if ($failed -eq 0) { 'Green' } else { 'Red' })

@@ -495,6 +495,8 @@ function Build-StatusPayload {
         $resetLocal = $script:LastRateLimit.ResetUtc.ToLocalTime().ToString('HH:mm:ss')
     }
 
+    $uninstalled = Get-UninstalledModBackups -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -NomnomIndex (Get-ObjectProperty -Object $ScanResult -Name 'NomnomIndex')
+
     return [ordered]@{
         ok          = $true
         toolVersion = $script:ToolVersion
@@ -508,6 +510,7 @@ function Build-StatusPayload {
         config      = (Build-SafeConfigPayload)
         mods        = @($mods.ToArray())
         unmanaged   = @($unmanaged.ToArray())
+        uninstalled = $uninstalled
     }
 }
 
@@ -1335,9 +1338,9 @@ try {
                     $uRes = Remove-InstalledMod -Mod $target -GameDir $script:ResolvedGameDir -Config $script:GuiConfig
                     $keptMaps = [string](Get-ObjectProperty -Object $uRes -Name 'KeptMapsPath' -Default '')
                     $msg = if (-not [string]::IsNullOrWhiteSpace($keptMaps)) {
-                        "Uninstalled '$($target.Id)' (backup saved; maps kept in $keptMaps)."
+                        "Uninstalled '$($target.Id)' (maps kept in $keptMaps)."
                     } else {
-                        "Uninstalled '$($target.Id)' (backup saved)."
+                        "Uninstalled '$($target.Id)'."
                     }
                     Write-AppLog -Message $msg
                     Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; id = $target.Id; message = $msg; backupPath = $uRes.BackupPath; keptMapsPath = $keptMaps })

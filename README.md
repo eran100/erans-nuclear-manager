@@ -15,7 +15,7 @@ A lightweight, zero-dependency Windows PowerShell mod manager and GitHub auto-up
 
 ## GUI features
 
-- KPI dashboard cards & filter tabs (`All`, `Updates`, `Handoffs`, `Plugins`, `Addons`, `Disabled`, `GH-Only`)
+- KPI summary cards, combinable dropdown filters (`State` including uninstalled backups, `Type`, `Source`), `Needs attention` toggle, search, and clickable column sorting (with version-aware sorting)
 - Selective or bulk update/migration checkboxes
 - **+ Add GitHub Mod** modal (paste URL, preview latest release, recommended asset highlight)
 - Per-mod **Pin / Pre-release / Rollback / Remove** actions

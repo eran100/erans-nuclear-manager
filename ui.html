@@ -363,6 +363,10 @@
     transition: border-color 0.12s, transform 0.1s;
   }
   .kpi:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .kpi.active { border-color: var(--accent); background: var(--accent-soft); }
+  .kpi.green.active { border-color: var(--green); background: var(--green-soft); }
+  .kpi.purple.active { border-color: var(--purple); background: var(--purple-soft); }
+  .kpi.blue.active { border-color: var(--accent); background: var(--accent-soft); }
   .kpi-label { font-size: 12px; color: var(--text-muted); font-weight: 500; }
   .kpi-value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
   .kpi.green .kpi-value { color: var(--green); }
@@ -396,6 +400,82 @@
   }
   .tab:hover { color: var(--text); background: var(--bg-tab-hover); }
   .tab.active { background: var(--accent-soft); color: var(--text-blue); }
+
+  /* Filter controls */
+  .filter-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .filter-toggle {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    padding: 6px 10px;
+    font-size: 12.5px;
+    border-radius: var(--radius-sm);
+    white-space: nowrap;
+  }
+  .filter-toggle:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--bg-hover); }
+  .filter-toggle[aria-pressed="true"] {
+    background: var(--amber-soft);
+    border-color: var(--amber-border);
+    color: var(--text-amber);
+    font-weight: 600;
+  }
+  .filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--text-blue);
+    padding: 4px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .filter-chip:hover { background: var(--bg-hover); border-color: var(--accent); }
+  .filter-count {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .th-sort-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    font: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    border-radius: 4px;
+  }
+  .th-sort-btn:hover { color: var(--text); }
+  .th-sort-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  thead th[aria-sort] .th-sort-btn { color: var(--text-blue); }
+  .sort-arrow {
+    font-size: 10px;
+    opacity: 0.45;
+    display: inline-block;
+    width: 1em;
+    text-align: center;
+  }
+  thead th[aria-sort] .sort-arrow { opacity: 1; }
+  .uninstalled-row { opacity: 0.88; }
+  .uninstalled-row:hover { background: var(--bg-row-hover); }
+  .backup-meta { font-size: 11px; color: var(--text-dim); margin-top: 2px; white-space: nowrap; }
+  .badge.loc.uninstalled { background: var(--bg-disabled-badge); color: var(--text-disabled-badge); }
+  .badge.type-tag { background: var(--bg-neutral-badge); color: var(--text-dim); font-weight: 500; margin-left: 4px; }
+  .badge.uninstalled { background: var(--bg-disabled-badge); color: var(--text-disabled-badge); border: 1px solid var(--border); }
 
   .search {
     background: var(--bg-elev);
@@ -1392,34 +1472,48 @@
 
   <div class="view-section" id="installedView">
   <section class="kpi-grid" aria-label="Summary">
-    <button class="kpi" type="button" data-filter="all">
+    <button class="kpi active" type="button" data-kpi="all">
       <span class="kpi-label">Total Managed Mods</span>
       <span class="kpi-value" id="kpiTotal">-</span>
     </button>
-    <button class="kpi green" type="button" data-filter="updates">
+    <button class="kpi green" type="button" data-kpi="updates">
       <span class="kpi-label">Updates Ready</span>
       <span class="kpi-value" id="kpiUpdates">-</span>
     </button>
-    <button class="kpi purple" type="button" data-filter="handoffs">
+    <button class="kpi purple" type="button" data-kpi="handoffs">
       <span class="kpi-label">NOMM Handoffs Ready</span>
       <span class="kpi-value" id="kpiHandoffs">-</span>
     </button>
-    <button class="kpi blue" type="button" data-filter="github">
+    <button class="kpi blue" type="button" data-kpi="github">
       <span class="kpi-label">GitHub-Only Mods</span>
       <span class="kpi-value" id="kpiGithub">-</span>
     </button>
   </section>
 
   <section class="toolbar">
-    <div class="tabs" role="tablist" id="filterTabs">
-      <button class="tab active" type="button" data-filter="all">All</button>
-      <button class="tab" type="button" data-filter="updates">Updates</button>
-      <button class="tab" type="button" data-filter="handoffs">Handoffs</button>
-      <button class="tab" type="button" data-filter="plugins">Plugins</button>
-      <button class="tab" type="button" data-filter="addons">Addons</button>
-      <button class="tab" type="button" data-filter="disabled">Disabled</button>
-      <button class="tab" type="button" data-filter="github">GH-Only</button>
-      <button class="tab" type="button" data-filter="local">Local</button>
+    <div class="filter-controls" id="installedFilters">
+      <select class="sort-select" id="filterState" aria-label="Filter by state">
+        <option value="installed">Installed</option>
+        <option value="enabled">Enabled</option>
+        <option value="disabled">Disabled</option>
+        <option value="uninstalled">Uninstalled (backup saved)</option>
+      </select>
+      <select class="sort-select" id="filterType" aria-label="Filter by type">
+        <option value="all">All types</option>
+        <option value="plugin">Plugins</option>
+        <option value="addon">Addons</option>
+      </select>
+      <select class="sort-select" id="filterSource" aria-label="Filter by source">
+        <option value="all">All sources</option>
+        <option value="NOMM">NOMM</option>
+        <option value="GitHub">GitHub</option>
+        <option value="Local">Local</option>
+        <option value="Unknown">Unknown</option>
+      </select>
+      <button type="button" class="filter-toggle" id="btnNeedsAttention" aria-pressed="false" title="Show mods with updates, handoffs, errors, version mismatches, runtime log errors (when enabled), or Likely Broken compatibility results (when enabled)">Needs attention (0)</button>
+      <button type="button" class="filter-chip" id="statusQuickChip" hidden></button>
+      <button type="button" class="ghost" id="btnClearFilters" hidden>Clear filters</button>
+      <span class="filter-count" id="filterCount"></span>
     </div>
     <div class="row-inline">
       <button type="button" id="btnCheckAllUnchecked" disabled title="Run compatibility scan for all installed mods without a valid saved result">Check Unchecked</button>
@@ -1432,13 +1526,13 @@
       <thead>
         <tr>
           <th class="col-check"><input type="checkbox" id="selectAllBox" aria-label="Select all actionable mods"></th>
-          <th>Enabled</th>
-          <th>Mod</th>
-          <th>Location</th>
-          <th>Installed</th>
-          <th>NOMNOM</th>
-          <th>GitHub</th>
-          <th>Status</th>
+          <th data-sort-col="enabled"><button type="button" class="th-sort-btn" data-sort="enabled">Enabled <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="mod"><button type="button" class="th-sort-btn" data-sort="mod">Mod <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="location"><button type="button" class="th-sort-btn" data-sort="location">Location <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="installed"><button type="button" class="th-sort-btn" data-sort="installed">Installed <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="nomnom"><button type="button" class="th-sort-btn" data-sort="nomnom">NOMNOM <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="github"><button type="button" class="th-sort-btn" data-sort="github">GitHub <span class="sort-arrow" aria-hidden="true"></span></button></th>
+          <th data-sort-col="status"><button type="button" class="th-sort-btn" data-sort="status">Status <span class="sort-arrow" aria-hidden="true"></span></button></th>
           <th style="text-align:right">Actions</th>
         </tr>
       </thead>
@@ -1775,7 +1869,12 @@
     data: null,
     config: (INITIAL_CONFIG && typeof INITIAL_CONFIG === 'object') ? INITIAL_CONFIG : {},
     catalog: null,
-    filter: 'all',
+    stateFilter: 'installed',
+    typeFilter: 'all',
+    sourceFilter: 'all',
+    needsAttention: false,
+    statusQuickFilter: null,
+    sort: { column: null, dir: null },
     search: '',
     browseFilter: 'all',
     browseSort: 'popular',
@@ -1959,38 +2058,303 @@
     return String(num);
   }
 
-  function getModDisplayName(m) {
-    return (m.displayName && m.displayName.trim()) ? m.displayName.trim() : m.id;
+  // === MOD_LIST_LOGIC_START ===
+  function splitVersion(v) {
+    const s = String(v || '').trim().replace(/^v/i, '').split('+')[0];
+    if (!/^\d/.test(s)) return null;
+    const i = s.search(/[^0-9.]/);
+    const core = i < 0 ? s : s.slice(0, i);
+    return { nums: core.split('.').filter(Boolean).map(Number), pre: i < 0 ? '' : s.slice(i) };
   }
+  function compareVersions(a, b) {
+    const n = Math.max(a.nums.length, b.nums.length);
+    for (let i = 0; i < n; i++) {
+      const d = (a.nums[i] || 0) - (b.nums[i] || 0);
+      if (d) return d;
+    }
+    if (!a.pre || !b.pre) return (a.pre ? -1 : 0) + (b.pre ? 1 : 0);
+    return a.pre.localeCompare(b.pre, undefined, { numeric: true, sensitivity: 'base' });
+  }
+  function getModDisplayName(m) {
+    return (m && m.displayName && String(m.displayName).trim()) ? String(m.displayName).trim() : String((m && m.id) || '');
+  }
+  function getEffectiveModType(m) {
+    if (!m) return 'plugin';
+    const t = String(m.type || '').toLowerCase();
+    if (t === 'addon' || m.location === 'enabled-addon') return 'addon';
+    return 'plugin';
+  }
+  function normCompatVerPure(v) {
+    return String(v || '').trim().replace(/^[vV]/, '').toLowerCase();
+  }
+  function getValidCompatEntryFromCache(mod, compatCache, isFromInstalled = false) {
+    if (!mod || !mod.id || !compatCache) return null;
+    const idLow = String(mod.id).toLowerCase();
+    const hasPendingUpdate = isFromInstalled && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
+    const instVer = normCompatVerPure(mod.installedVersion);
+    const updVer = normCompatVerPure(mod.githubVersion || mod.nomnomVersion);
+    const catVer = normCompatVerPure(mod.version || mod.nomnomVersion || mod.installedVersion);
+    const checkKey = (mode, expectedVer) => {
+      const e = compatCache[`${idLow}|${mode}`];
+      if (!e) return null;
+      const savedVer = normCompatVerPure(e.targetVersion);
+      if (expectedVer && savedVer && expectedVer !== savedVer) return null;
+      return e;
+    };
+    if (hasPendingUpdate) return checkKey('update', updVer) || null;
+    if (isFromInstalled) return checkKey('installed', instVer) || checkKey('catalog', instVer) || checkKey('github', instVer) || null;
+    return checkKey('catalog', catVer) || checkKey('installed', catVer) || checkKey('github', catVer) || null;
+  }
+  function doesModNeedAttention(m, logHealth, compatCache) {
+    if (!m) return false;
+    if (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF' || m.status === 'ERROR') return true;
+    if (m.hasVersionMismatch) return true;
+    const isEnabled = m.location !== 'disabled';
+    if (isEnabled) {
+      const lh = logHealth && logHealth[m.id];
+      if (lh && lh.hasRuntimeErrors) return true;
+      const compat = getValidCompatEntryFromCache(m, compatCache, true);
+      if (compat && compat.verdict === 'likely_broken') return true;
+    }
+    return false;
+  }
+  function getLocationLabel(m, isUninstalled = false) {
+    if (isUninstalled) return 'uninstalled';
+    if (m.location === 'disabled') {
+      if (m.source === 'Local') return 'disabled (Local)';
+      if (m.source === 'GitHub') return 'disabled (GH)';
+      return 'disabled';
+    }
+    const kind = getEffectiveModType(m) === 'addon' ? 'addon' : 'plugin';
+    if (m.source === 'Local') return `${kind} (Local)`;
+    if (m.source === 'GitHub') return `${kind} (GH)`;
+    return kind;
+  }
+  const STATUS_SORT_ORDER = {
+    'UPDATE': 0,
+    'NOMM-HANDOFF': 1,
+    'ERROR': 2,
+    'NO-REPO': 3,
+    'LOCAL': 4,
+    'PINNED': 5,
+    'UP-TO-DATE': 6
+  };
+  function nextSortState(currentSort, column) {
+    if (!currentSort || currentSort.column !== column) return { column, dir: 'asc' };
+    if (currentSort.dir === 'asc') return { column, dir: 'desc' };
+    return { column: null, dir: null };
+  }
+  function filterAndSortMods(installedMods, uninstalledMods, filterState, sortState, logHealth, compatCache) {
+    const f = Object.assign({
+      stateFilter: 'installed',
+      typeFilter: 'all',
+      sourceFilter: 'all',
+      needsAttention: false,
+      statusQuickFilter: null,
+      search: ''
+    }, filterState || {});
+    const isUninstalled = f.stateFilter === 'uninstalled';
+    const rawList = Array.isArray(isUninstalled ? uninstalledMods : installedMods) ? (isUninstalled ? uninstalledMods : installedMods) : [];
+    const q = String(f.search || '').trim().toLowerCase();
 
-  function getFilteredMods() {
-    const mods = state.data ? asArray(state.data.mods) : [];
-    const q = state.search.trim().toLowerCase();
-    const filtered = mods.filter(m => {
-      if (state.filter === 'updates' && m.status !== 'UPDATE') return false;
-      if (state.filter === 'handoffs' && m.status !== 'NOMM-HANDOFF') return false;
-      if (state.filter === 'plugins' && m.location !== 'enabled-plugin') return false;
-      if (state.filter === 'addons' && m.location !== 'enabled-addon') return false;
-      if (state.filter === 'disabled' && m.location !== 'disabled') return false;
-      if (state.filter === 'github' && m.source !== 'GitHub') return false;
-      if (state.filter === 'local' && m.source !== 'Local') return false;
+    const filtered = rawList.filter(m => {
+      if (!m) return false;
+      if (!isUninstalled) {
+        if (f.stateFilter === 'enabled' && m.location === 'disabled') return false;
+        if (f.stateFilter === 'disabled' && m.location !== 'disabled') return false;
+        if (f.statusQuickFilter && m.status !== f.statusQuickFilter) return false;
+        if (f.needsAttention && !doesModNeedAttention(m, logHealth, compatCache)) return false;
+      }
+      if (f.typeFilter !== 'all' && getEffectiveModType(m) !== f.typeFilter) return false;
+      if (f.sourceFilter !== 'all' && String(m.source || 'Unknown') !== f.sourceFilter) return false;
       if (q) {
-        const hay = `${m.displayName || ''} ${m.id || ''} ${m.authors || ''} ${m.repo || ''}`.toLowerCase();
+        const hay = isUninstalled
+          ? `${m.displayName || ''} ${m.id || ''} ${m.authors || ''}`.toLowerCase()
+          : `${m.displayName || ''} ${m.id || ''} ${m.authors || ''} ${m.repo || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
 
-    // Sort: Updates/Handoffs first, then Enabled A-Z by displayName, then Disabled A-Z
-    const rank = (m) => {
-      if (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF') return 0;
-      if (m.location !== 'disabled') return 1;
-      return 2;
+    const tieBreak = (a, b) => getModDisplayName(a).localeCompare(getModDisplayName(b), undefined, { sensitivity: 'base' });
+    const col = sortState && sortState.column ? sortState.column : null;
+    const dir = sortState && sortState.dir === 'desc' ? 'desc' : 'asc';
+    const mul = dir === 'desc' ? -1 : 1;
+
+    if (!col) {
+      if (isUninstalled) {
+        return filtered.slice().sort((a, b) => {
+          const da = String(a.lastBackup || '');
+          const db = String(b.lastBackup || '');
+          if (!da && !db) return tieBreak(a, b);
+          if (!da) return 1;
+          if (!db) return -1;
+          const cmp = db.localeCompare(da);
+          return cmp !== 0 ? cmp : tieBreak(a, b);
+        });
+      }
+      const rank = (m) => {
+        if (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF') return 0;
+        if (m.location !== 'disabled') return 1;
+        return 2;
+      };
+      return filtered.slice().sort((a, b) => {
+        const ra = rank(a), rb = rank(b);
+        if (ra !== rb) return ra - rb;
+        return tieBreak(a, b);
+      });
+    }
+
+    const compareVerCol = (vaRaw, vbRaw, a, b) => {
+      const va = splitVersion(vaRaw);
+      const vb = splitVersion(vbRaw);
+      if (!va && !vb) return tieBreak(a, b);
+      if (!va) return 1;
+      if (!vb) return -1;
+      const d = compareVersions(va, vb) * mul;
+      return d !== 0 ? d : tieBreak(a, b);
     };
-    return filtered.sort((a, b) => {
-      const ra = rank(a), rb = rank(b);
-      if (ra !== rb) return ra - rb;
-      return getModDisplayName(a).localeCompare(getModDisplayName(b), undefined, { sensitivity: 'base' });
+
+    return filtered.slice().sort((a, b) => {
+      if (col === 'enabled') {
+        if (isUninstalled) return tieBreak(a, b);
+        const ea = a.location !== 'disabled' ? 0 : 1;
+        const eb = b.location !== 'disabled' ? 0 : 1;
+        const d = (ea - eb) * mul;
+        return d !== 0 ? d : tieBreak(a, b);
+      }
+      if (col === 'mod') {
+        const d = getModDisplayName(a).localeCompare(getModDisplayName(b), undefined, { sensitivity: 'base' }) * mul;
+        return d !== 0 ? d : String(a.id || '').localeCompare(String(b.id || ''), undefined, { sensitivity: 'base' });
+      }
+      if (col === 'location') {
+        const d = getLocationLabel(a, isUninstalled).localeCompare(getLocationLabel(b, isUninstalled), undefined, { sensitivity: 'base' }) * mul;
+        return d !== 0 ? d : tieBreak(a, b);
+      }
+      if (col === 'installed') {
+        return compareVerCol(isUninstalled ? a.version : a.installedVersion, isUninstalled ? b.version : b.installedVersion, a, b);
+      }
+      if (col === 'nomnom') {
+        return compareVerCol(isUninstalled ? '' : a.nomnomVersion, isUninstalled ? '' : b.nomnomVersion, a, b);
+      }
+      if (col === 'github') {
+        return compareVerCol(isUninstalled ? '' : a.githubVersion, isUninstalled ? '' : b.githubVersion, a, b);
+      }
+      if (col === 'status') {
+        if (isUninstalled) {
+          const da = String(a.lastBackup || '');
+          const db = String(b.lastBackup || '');
+          if (!da && !db) return tieBreak(a, b);
+          if (!da) return 1;
+          if (!db) return -1;
+          const d = da.localeCompare(db) * mul;
+          return d !== 0 ? d : tieBreak(a, b);
+        }
+        const sa = Object.prototype.hasOwnProperty.call(STATUS_SORT_ORDER, a.status) ? STATUS_SORT_ORDER[a.status] : 99;
+        const sb = Object.prototype.hasOwnProperty.call(STATUS_SORT_ORDER, b.status) ? STATUS_SORT_ORDER[b.status] : 99;
+        const d = (sa - sb) * mul;
+        return d !== 0 ? d : tieBreak(a, b);
+      }
+      return tieBreak(a, b);
+    });
+  }
+  // === MOD_LIST_LOGIC_END ===
+
+  function getCurrentFilterState() {
+    return {
+      stateFilter: state.stateFilter,
+      typeFilter: state.typeFilter,
+      sourceFilter: state.sourceFilter,
+      needsAttention: state.needsAttention,
+      statusQuickFilter: state.statusQuickFilter,
+      search: state.search
+    };
+  }
+
+  function hasActiveFilters() {
+    return state.stateFilter !== 'installed'
+      || state.typeFilter !== 'all'
+      || state.sourceFilter !== 'all'
+      || state.needsAttention
+      || state.statusQuickFilter !== null
+      || state.search.trim() !== '';
+  }
+
+  function clearAllFilters() {
+    state.stateFilter = 'installed';
+    state.typeFilter = 'all';
+    state.sourceFilter = 'all';
+    state.needsAttention = false;
+    state.statusQuickFilter = null;
+    state.search = '';
+    $('searchInput').value = '';
+    renderTable();
+  }
+
+  function getFilteredMods() {
+    const installed = state.data ? asArray(state.data.mods) : [];
+    const uninstalled = state.data ? asArray(state.data.uninstalled) : [];
+    return filterAndSortMods(installed, uninstalled, getCurrentFilterState(), state.sort, state.logHealth, state.compatCache);
+  }
+
+  function formatBackupDate(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function syncFilterControls(shownCount) {
+    const installed = state.data ? asArray(state.data.mods) : [];
+    const uninstalled = state.data ? asArray(state.data.uninstalled) : [];
+    const isUninstalled = state.stateFilter === 'uninstalled';
+
+    $('filterState').value = state.stateFilter;
+    $('filterType').value = state.typeFilter;
+    $('filterSource').value = state.sourceFilter;
+
+    const attnCount = installed.filter(m => doesModNeedAttention(m, state.logHealth, state.compatCache)).length;
+    const attnBtn = $('btnNeedsAttention');
+    attnBtn.textContent = `Needs attention (${attnCount})`;
+    attnBtn.disabled = isUninstalled;
+    attnBtn.setAttribute('aria-pressed', (!isUninstalled && state.needsAttention) ? 'true' : 'false');
+
+    const chip = $('statusQuickChip');
+    if (!isUninstalled && state.statusQuickFilter) {
+      chip.hidden = false;
+      chip.textContent = state.statusQuickFilter === 'UPDATE' ? 'Updates only ×' : 'Handoffs only ×';
+      chip.title = 'Click to remove filter';
+    } else {
+      chip.hidden = true;
+    }
+
+    $('btnClearFilters').hidden = !hasActiveFilters();
+
+    const totalForState = isUninstalled ? uninstalled.length : installed.length;
+    $('filterCount').textContent = state.data ? `Showing ${shownCount} of ${totalForState}` : '';
+
+    // Highlight active summary card
+    document.querySelectorAll('.kpi[data-kpi]').forEach(card => {
+      const k = card.dataset.kpi;
+      let active = false;
+      if (k === 'updates') active = !isUninstalled && state.statusQuickFilter === 'UPDATE';
+      else if (k === 'handoffs') active = !isUninstalled && state.statusQuickFilter === 'NOMM-HANDOFF';
+      else if (k === 'github') active = state.stateFilter === 'installed' && state.typeFilter === 'all' && state.sourceFilter === 'GitHub' && !state.needsAttention && !state.statusQuickFilter;
+      else if (k === 'all') active = state.stateFilter === 'installed' && state.typeFilter === 'all' && state.sourceFilter === 'all' && !state.needsAttention && !state.statusQuickFilter;
+      card.classList.toggle('active', active);
+    });
+
+    // Update sort headers
+    document.querySelectorAll('thead th[data-sort-col]').forEach(th => {
+      const col = th.dataset.sortCol;
+      const arrow = th.querySelector('.sort-arrow');
+      if (state.sort && state.sort.column === col) {
+        th.setAttribute('aria-sort', state.sort.dir === 'desc' ? 'descending' : 'ascending');
+        if (arrow) arrow.textContent = state.sort.dir === 'desc' ? '▼' : '▲';
+      } else {
+        th.removeAttribute('aria-sort');
+        if (arrow) arrow.textContent = '⇅';
+      }
     });
   }
 
@@ -2002,15 +2366,20 @@
         span.textContent = 'disabled (Local)';
       } else {
         span.className = 'badge loc local';
-        span.textContent = m.type === 'addon' ? 'addon (Local)' : 'plugin (Local)';
+        span.textContent = getEffectiveModType(m) === 'addon' ? 'addon (Local)' : 'plugin (Local)';
       }
     } else if (m.source === 'GitHub') {
-      span.className = 'badge loc gh';
-      span.textContent = m.type === 'addon' ? 'addon (GH)' : 'plugin (GH)';
+      if (m.location === 'disabled') {
+        span.className = 'badge loc dis';
+        span.textContent = 'disabled (GH)';
+      } else {
+        span.className = 'badge loc gh';
+        span.textContent = getEffectiveModType(m) === 'addon' ? 'addon (GH)' : 'plugin (GH)';
+      }
     } else if (m.location === 'disabled') {
       span.className = 'badge loc dis';
       span.textContent = 'disabled';
-    } else if (m.location === 'enabled-addon') {
+    } else if (getEffectiveModType(m) === 'addon') {
       span.className = 'badge loc';
       span.textContent = 'addon';
     } else {
@@ -2054,16 +2423,146 @@
     const tbody = $('modTableBody');
     tbody.replaceChildren();
     const list = getFilteredMods();
+    const isUninstalled = state.stateFilter === 'uninstalled';
+    syncFilterControls(list.length);
 
     if (list.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 9;
       td.className = 'empty-state';
-      td.textContent = state.data ? 'No mods match this filter.' : 'Loading...';
+      if (!state.data) {
+        td.textContent = 'Loading...';
+      } else if (state.stateFilter === 'disabled' && getConfig().includeDisabledPlugins === false) {
+        const msg = document.createElement('div');
+        msg.textContent = 'Disabled mods are turned off in Settings. Turn on "Include disabled plugins" in Settings to see them.';
+        td.appendChild(msg);
+        if (hasActiveFilters()) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ghost';
+          btn.style.marginTop = '10px';
+          btn.textContent = 'Clear filters';
+          btn.addEventListener('click', clearAllFilters);
+          td.appendChild(btn);
+        }
+      } else if (isUninstalled && asArray(state.data.uninstalled).length === 0) {
+        const msg = document.createElement('div');
+        msg.textContent = 'No uninstalled mods with a saved backup.';
+        td.appendChild(msg);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ghost';
+        btn.style.marginTop = '10px';
+        btn.textContent = 'Clear filters';
+        btn.addEventListener('click', clearAllFilters);
+        td.appendChild(btn);
+      } else if (hasActiveFilters()) {
+        const msg = document.createElement('div');
+        msg.textContent = 'No mods match these filters.';
+        td.appendChild(msg);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ghost';
+        btn.style.marginTop = '10px';
+        btn.textContent = 'Clear filters';
+        btn.addEventListener('click', clearAllFilters);
+        td.appendChild(btn);
+      } else {
+        td.textContent = 'No installed mods found.';
+      }
       tr.appendChild(td);
       tbody.appendChild(tr);
-      updateSelectionBar();
+      updateSelectionBar(list);
+      updateCheckAllUncheckedBtn();
+      return;
+    }
+
+    if (isUninstalled) {
+      list.forEach(m => {
+        const tr = document.createElement('tr');
+        tr.className = 'uninstalled-row';
+
+        // Empty checkbox cell
+        const tdCheck = document.createElement('td');
+        tdCheck.className = 'col-check';
+        tr.appendChild(tdCheck);
+
+        // Empty enabled switch cell
+        const tdTog = document.createElement('td');
+        tr.appendChild(tdTog);
+
+        // Mod name & author (read-only, no click/details)
+        const tdMod = document.createElement('td');
+        const dName = getModDisplayName(m);
+        const nm = document.createElement('div');
+        nm.className = 'mod-name';
+        nm.textContent = dName;
+        tdMod.appendChild(nm);
+        const subParts = [];
+        if (m.authors) subParts.push(`by ${m.authors}`);
+        if (m.id && m.id.toLowerCase() !== dName.toLowerCase()) subParts.push(m.id);
+        if (m.source && m.source !== 'Unknown') subParts.push(m.source);
+        if (subParts.length > 0) {
+          const rp = document.createElement('div');
+          rp.className = 'mod-repo';
+          rp.textContent = subParts.join(' · ');
+          tdMod.appendChild(rp);
+        }
+        tr.appendChild(tdMod);
+
+        // Location ("uninstalled") + type
+        const tdLoc = document.createElement('td');
+        const locBadge = document.createElement('span');
+        locBadge.className = 'badge loc uninstalled';
+        locBadge.textContent = 'uninstalled';
+        tdLoc.appendChild(locBadge);
+        const typeBadge = document.createElement('span');
+        typeBadge.className = 'badge type-tag';
+        typeBadge.textContent = getEffectiveModType(m);
+        tdLoc.appendChild(typeBadge);
+        tr.appendChild(tdLoc);
+
+        // Backup version
+        const tdInst = document.createElement('td');
+        tdInst.className = 'col-ver';
+        tdInst.textContent = m.version || '-';
+        tr.appendChild(tdInst);
+
+        // NOMNOM / GitHub blank
+        const tdNom = document.createElement('td');
+        tdNom.className = 'col-ver';
+        tdNom.textContent = '-';
+        tr.appendChild(tdNom);
+
+        const tdGh = document.createElement('td');
+        tdGh.className = 'col-ver';
+        tdGh.textContent = '-';
+        tr.appendChild(tdGh);
+
+        // Status: Uninstalled + last backup date & count
+        const tdStatus = document.createElement('td');
+        const stBadge = document.createElement('span');
+        stBadge.className = 'badge uninstalled';
+        stBadge.textContent = 'Uninstalled';
+        tdStatus.appendChild(stBadge);
+        const metaLine = document.createElement('div');
+        metaLine.className = 'backup-meta';
+        const bCount = Number(m.backupCount) || 0;
+        const bLabel = `${bCount} backup${bCount === 1 ? '' : 's'}`;
+        const bDate = formatBackupDate(m.lastBackup);
+        metaLine.textContent = bDate ? `${bDate} · ${bLabel}` : bLabel;
+        tdStatus.appendChild(metaLine);
+        tr.appendChild(tdStatus);
+
+        // Empty actions cell
+        const tdAct = document.createElement('td');
+        tr.appendChild(tdAct);
+
+        tbody.appendChild(tr);
+      });
+      updateSelectionBar(list);
+      updateCheckAllUncheckedBtn();
       return;
     }
 
@@ -2246,7 +2745,7 @@
         uninstBtn.type = 'button';
         uninstBtn.className = 'icon-btn danger-text';
         uninstBtn.textContent = 'Uninstall';
-        uninstBtn.title = 'Uninstall local mod (saves a backup in local\\backups\\ first)';
+        uninstBtn.title = 'Uninstall local mod (does not create a backup)';
         uninstBtn.addEventListener('click', () => uninstallInstalledMod(m, uninstBtn));
         actWrap.appendChild(uninstBtn);
       }
@@ -2262,16 +2761,32 @@
       tbody.appendChild(tr);
     });
 
-    updateSelectionBar();
+    updateSelectionBar(list);
     updateCheckAllUncheckedBtn();
   }
 
-  function updateSelectionBar() {
+  function updateSelectionBar(visibleList) {
     const count = state.selectedIds.size;
-    $('selectionText').textContent = `${count} selected`;
+    const isUninstalled = state.stateFilter === 'uninstalled';
+    const list = Array.isArray(visibleList) ? visibleList : getFilteredMods();
+    const visibleIds = new Set(isUninstalled ? [] : list.map(m => m.id));
+    let hiddenCount = 0;
+    state.selectedIds.forEach(id => {
+      if (!visibleIds.has(id)) hiddenCount++;
+    });
+    $('selectionText').textContent = hiddenCount > 0
+      ? `${count} selected (${hiddenCount} hidden by filters)`
+      : `${count} selected`;
     $('updateSelectedBtn').disabled = state.busy || count === 0;
-    const actionableVisible = getFilteredMods().filter(isAutoSelectableUpdate);
-    $('selectAllBox').checked = actionableVisible.length > 0 && actionableVisible.every(m => state.selectedIds.has(m.id));
+    const selectAllBox = $('selectAllBox');
+    if (isUninstalled) {
+      selectAllBox.checked = false;
+      selectAllBox.disabled = true;
+    } else {
+      const actionableVisible = list.filter(isAutoSelectableUpdate);
+      selectAllBox.disabled = actionableVisible.length === 0;
+      selectAllBox.checked = actionableVisible.length > 0 && actionableVisible.every(m => state.selectedIds.has(m.id));
+    }
   }
 
   async function toggleModEnabled(m, inputEl) {
@@ -2336,6 +2851,7 @@
       }
       res.mods = asArray(res.mods);
       res.unmanaged = asArray(res.unmanaged);
+      res.uninstalled = asArray(res.uninstalled);
       state.data = res;
       // Keep selection only for still-actionable mods
       const validIds = new Set(res.mods.filter(isActionable).map(m => m.id));
@@ -2489,7 +3005,7 @@
 
   async function uninstallInstalledMod(mod, triggerBtn, opts = {}) {
     const dName = getModDisplayName(mod);
-    const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first, and any custom maps (maps\\ or *.nomapz) will be kept in local\\kept-maps\\ and put back automatically when you reinstall this mod.`);
+    const ok = confirm(`Uninstall "${dName}"?\n\nThis removes the mod without creating a backup. Any custom maps (maps\\ or *.nomapz) will still be kept in local\\kept-maps\\ and put back automatically if you reinstall this mod.`);
     if (!ok) return false;
     const origLabel = triggerBtn ? triggerBtn.textContent : 'Uninstall';
     if (triggerBtn) {
@@ -3616,15 +4132,63 @@
   $('searchInput').addEventListener('input', (e) => { state.search = e.target.value; renderTable(); });
   $('toggleLogBtn').addEventListener('click', () => $('logDrawer').classList.toggle('open'));
 
-  document.querySelectorAll('[data-filter]').forEach(el => {
+  document.querySelectorAll('.kpi[data-kpi]').forEach(el => {
     el.addEventListener('click', () => {
-      state.filter = el.dataset.filter;
-      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.filter === state.filter));
+      const k = el.dataset.kpi;
+      state.stateFilter = 'installed';
+      state.typeFilter = 'all';
+      state.sourceFilter = 'all';
+      state.needsAttention = false;
+      state.statusQuickFilter = null;
+      if (k === 'updates') state.statusQuickFilter = 'UPDATE';
+      else if (k === 'handoffs') state.statusQuickFilter = 'NOMM-HANDOFF';
+      else if (k === 'github') state.sourceFilter = 'GitHub';
+      renderTable();
+    });
+  });
+
+  $('filterState').addEventListener('change', (e) => {
+    state.stateFilter = e.target.value;
+    if (state.stateFilter === 'uninstalled') {
+      state.needsAttention = false;
+      state.statusQuickFilter = null;
+    }
+    renderTable();
+  });
+
+  $('filterType').addEventListener('change', (e) => {
+    state.typeFilter = e.target.value;
+    renderTable();
+  });
+
+  $('filterSource').addEventListener('change', (e) => {
+    state.sourceFilter = e.target.value;
+    renderTable();
+  });
+
+  $('btnNeedsAttention').addEventListener('click', () => {
+    if (state.stateFilter === 'uninstalled') return;
+    state.needsAttention = !state.needsAttention;
+    if (state.needsAttention) state.statusQuickFilter = null;
+    renderTable();
+  });
+
+  $('statusQuickChip').addEventListener('click', () => {
+    state.statusQuickFilter = null;
+    renderTable();
+  });
+
+  $('btnClearFilters').addEventListener('click', clearAllFilters);
+
+  document.querySelectorAll('thead .th-sort-btn[data-sort]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.sort = nextSortState(state.sort, btn.dataset.sort);
       renderTable();
     });
   });
 
   $('selectAllBox').addEventListener('change', (e) => {
+    if (state.stateFilter === 'uninstalled') return;
     const actionable = getFilteredMods().filter(isAutoSelectableUpdate);
     actionable.forEach(m => {
       if (e.target.checked) state.selectedIds.add(m.id);
@@ -3886,28 +4450,7 @@
   }
 
   function getValidCompatEntry(mod, isFromInstalled = false) {
-    if (!mod || !mod.id || !state.compatCache) return null;
-    const idLow = String(mod.id).toLowerCase();
-    const hasPendingUpdate = isFromInstalled && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
-    const instVer = normCompatVer(mod.installedVersion);
-    const updVer = normCompatVer(mod.githubVersion || mod.nomnomVersion);
-    const catVer = normCompatVer(mod.version || mod.nomnomVersion || mod.installedVersion);
-
-    const checkKey = (mode, expectedVer) => {
-      const e = state.compatCache[`${idLow}|${mode}`];
-      if (!e) return null;
-      const savedVer = normCompatVer(e.targetVersion);
-      if (expectedVer && savedVer && expectedVer !== savedVer) return null;
-      return e;
-    };
-
-    if (hasPendingUpdate) {
-      return checkKey('update', updVer) || null;
-    }
-    if (isFromInstalled) {
-      return checkKey('installed', instVer) || checkKey('catalog', instVer) || checkKey('github', instVer) || null;
-    }
-    return checkKey('catalog', catVer) || checkKey('installed', catVer) || checkKey('github', catVer) || null;
+    return getValidCompatEntryFromCache(mod, state.compatCache, isFromInstalled);
   }
 
   function createCompatPill(entry) {

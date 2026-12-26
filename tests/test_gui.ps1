@@ -202,6 +202,26 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $uninstModDir 'meta.json'), '{"id":"RemoveMe","artifact":{"fileName":"RemoveMe.dll","version":"1.0.0","category":"release","type":"plugin","downloadUrl":"https://github.com/ex/rm/releases/download/v1.0.0/RemoveMe.dll","downloadURL":null,"hash":null,"extends":null,"dependencies":[],"incompatibilities":[]}}', $utf8NoBom)
     $uninstRes = Invoke-RestMethod -Uri "$baseUrl/api/mod/uninstall" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"id":"RemoveMe"}' -TimeoutSec 5
     Assert-True ([bool]$uninstRes.ok -and -not (Test-Path -LiteralPath $uninstModDir)) 'POST /api/mod/uninstall removes mod folder'
+    Assert-True ([string]::IsNullOrWhiteSpace([string]$uninstRes.backupPath) -and -not (Test-Path -LiteralPath (Join-Path $localDir 'backups\RemoveMe'))) 'POST /api/mod/uninstall does not create a backup'
+
+    Write-Host 'Testing uninstalled backup in /api/status and /api/status/stream...' -ForegroundColor Cyan
+    # Seed a prior backup (e.g. from an earlier update) for RemoveMe to verify uninstalled backup listing
+    $priorRmBak = Join-Path $localDir 'backups\RemoveMe\20260101-120000-000'
+    New-Item -ItemType Directory -Path $priorRmBak -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $priorRmBak 'meta.json'), '{"id":"RemoveMe","artifact":{"fileName":"RemoveMe.dll","version":"1.0.0","category":"release","type":"plugin"}}', $utf8NoBom)
+    $stAfterUninstRaw = (Invoke-WebRequest -Uri "$baseUrl/api/status" -Headers $hdr -UseBasicParsing -TimeoutSec 10).Content
+    Assert-True ($stAfterUninstRaw -match '"uninstalled"\s*:\s*\[') 'GET /api/status serializes single uninstalled mod as JSON array'
+    $stAfterUninst = $stAfterUninstRaw | ConvertFrom-Json
+    Assert-Equal 1 @($stAfterUninst.uninstalled).Count 'GET /api/status reports 1 uninstalled mod'
+    Assert-Equal 'RemoveMe' (@($stAfterUninst.uninstalled)[0].id) 'RemoveMe appears in status.uninstalled'
+    Assert-True ($null -eq (@($stAfterUninst.mods | Where-Object { $_.id -eq 'RemoveMe' }) | Select-Object -First 1)) 'RemoveMe does not appear in status.mods'
+
+    $streamUninstResp = Invoke-WebRequest -Uri "$baseUrl/api/status/stream" -Headers $hdr -UseBasicParsing -TimeoutSec 10
+    $streamUninstRaw = if ($streamUninstResp.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($streamUninstResp.Content) } else { [string]$streamUninstResp.Content }
+    Assert-True ($streamUninstRaw -match '"uninstalled"\s*:\s*\[') 'GET /api/status/stream serializes single uninstalled mod as JSON array'
+    $streamUninstDone = @($streamUninstRaw -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'done' }) | Select-Object -Last 1
+    Assert-True ($null -ne $streamUninstDone -and @($streamUninstDone.data.uninstalled).Count -eq 1 -and @($streamUninstDone.data.uninstalled)[0].id -eq 'RemoveMe') 'Status stream done event includes RemoveMe in uninstalled'
+    Assert-True ($null -eq (@($streamUninstDone.data.mods | Where-Object { $_.id -eq 'RemoveMe' }) | Select-Object -First 1)) 'Status stream done event excludes RemoveMe from mods'
 
     Write-Host 'Testing /api/mod/pin...' -ForegroundColor Cyan
     $pinBody = '{"id":"TestMod","pinned":false}'
@@ -455,7 +475,9 @@ try {
 
     Write-Host 'Testing managed local mods via GUI API & HTML...' -ForegroundColor Cyan
     Assert-True (-not ($html -match 'id="unmanagedBox"')) 'HTML no longer contains separate unmanagedBox section'
-    Assert-True ($html -match 'data-filter="local"') 'HTML contains Local filter tab'
+    Assert-True (-not ($html -match 'id="filterTabs"')) 'HTML no longer contains legacy #filterTabs row'
+    Assert-True ($html -match 'id="filterState"' -and $html -match 'id="filterType"' -and $html -match 'id="filterSource"' -and $html -match 'id="btnNeedsAttention"' -and $html -match 'id="btnClearFilters"' -and $html -match 'id="filterCount"') 'HTML contains new filter dropdowns, Needs attention toggle, Clear filters, and count'
+    Assert-True ($html -match 'data-sort="enabled"' -and $html -match 'data-sort="installed"' -and $html -match 'data-sort="status"') 'HTML contains sortable column header buttons'
     Assert-True ($html -match "else if \(m\.source === 'Local'\)" -and $html -match 'uninstallInstalledMod\(m, uninstBtn\)') 'HTML renders inline Uninstall action button for Local mods'
 
     $localFolderDir = Join-Path $mockGame 'BepInEx\plugins\LocalFolderMod'
@@ -487,7 +509,7 @@ try {
     $uLoose = Invoke-RestMethod -Uri "$baseUrl/api/mod/uninstall" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"id":"LocalLoose.dll"}' -TimeoutSec 10
     Assert-True ([bool]$uLoose.ok) 'POST /api/mod/uninstall removes LocalLoose.dll'
     Assert-True (-not (Test-Path -LiteralPath $localLoosePath)) 'LocalLoose.dll deleted from plugins'
-    Assert-True (-not [string]::IsNullOrWhiteSpace($uLoose.backupPath) -and (Test-Path -LiteralPath (Join-Path $uLoose.backupPath 'LocalLoose.dll') -PathType Leaf)) 'LocalLoose.dll backed up before uninstall'
+    Assert-True ([string]::IsNullOrWhiteSpace([string]$uLoose.backupPath) -and -not (Test-Path -LiteralPath (Join-Path $localDir 'backups\LocalLoose.dll'))) 'LocalLoose.dll uninstall does not create a backup'
 
     Write-Host 'Testing /api/shutdown...' -ForegroundColor Cyan
     $shutRes = Invoke-RestMethod -Uri "$baseUrl/api/shutdown" -Method Post -Headers $hdr -TimeoutSec 5

@@ -19,7 +19,8 @@ How to install / share:
      (Uses built-in Microsoft Edge or Chrome in standalone app mode — zero installs needed.)
 
 GUI features:
-  - KPI dashboard cards & filter tabs (All, Updates, Handoffs, Plugins, Addons, Disabled, GH-Only)
+  - KPI summary cards, combinable dropdown filters (State including uninstalled backups, Type, Source),
+    Needs attention toggle, search, and clickable column sorting (with version-aware sorting)
   - Checkboxes to update/migrate specific mods or everything at once
   - + Add GitHub Mod modal (paste URL, preview latest release, recommended asset highlight)
   - Per-mod Pin / Pre-release / Rollback / Remove actions
