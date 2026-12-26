@@ -350,6 +350,62 @@ try {
     Assert-True ($null -ne $mpReapplyResEvt -and [bool]$mpReapplyResEvt.ok) 'Re-applying exported pack returns ok=true'
     Assert-True (Test-Path -LiteralPath (Join-Path $mockGame 'BepInEx\plugins\PackModA')) 'Re-apply re-enabled PackModA into plugins\'
 
+    # .nommpack rejection on preview (changes nothing)
+    $nommErrStatus = 0
+    $nommErrBody = ''
+    try {
+        Invoke-WebRequest -Uri "$baseUrl/api/modpack/preview" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"fileName":"friend.nommpack","packText":"not-json"}' -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch {
+        if ($_.Exception.Response) {
+            $nommErrStatus = [int]$_.Exception.Response.StatusCode
+            if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+                $nommErrBody = [string]$_.ErrorDetails.Message
+            } else {
+                $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $nommErrBody = $sr.ReadToEnd()
+                $sr.Dispose()
+            }
+        }
+    }
+    Assert-Equal 400 $nommErrStatus 'POST /api/modpack/preview rejects .nommpack with HTTP 400'
+    Assert-True ($nommErrBody -match 'NOMM pack') 'Preview .nommpack error explains it is a NOMM pack and not supported'
+
+    # Streaming ZIP export + raw binary stream upload round-trip
+    $mpLocalDir = Join-Path $mockGame 'BepInEx\plugins\GuiLocalMod'
+    New-Item -ItemType Directory -Path $mpLocalDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $mpLocalDir 'GuiLocalMod.dll'), 'gui-local-bytes', $utf8NoBom)
+
+    $mpExpRes2 = Invoke-RestMethod -Uri "$baseUrl/api/modpack/export" -Method Get -Headers $hdr -TimeoutSec 5
+    Assert-True (@($mpExpRes2.bundleableMods | Where-Object { $_.id -eq 'GuiLocalMod' }).Count -eq 1) 'GET /api/modpack/export lists GuiLocalMod in bundleableMods'
+
+    $zipOutPath = Join-Path $tempRoot 'streamed_export.zip'
+    $zipExpBody = '{"includeModIds":["GuiLocalMod"]}'
+    Invoke-WebRequest -Uri "$baseUrl/api/modpack/export/zip" -Method Post -Headers $hdr -ContentType 'application/json' -Body $zipExpBody -OutFile $zipOutPath -UseBasicParsing -TimeoutSec 10
+    $zipBytes = [System.IO.File]::ReadAllBytes($zipOutPath)
+    Assert-True ($zipBytes.Length -gt 22 -and $zipBytes[0] -eq 0x50 -and $zipBytes[1] -eq 0x4B) 'POST /api/modpack/export/zip streams valid binary ZIP'
+
+    # Upload ZIP as raw binary stream (not JSON/base64)
+    $uploadHdr = @{ 'X-Session-Token' = $token }
+    $uploadResp = Invoke-RestMethod -Uri "$baseUrl/api/modpack/upload?disableOthers=false&fileName=streamed_export.zip" -Method Post -Headers $uploadHdr -ContentType 'application/zip' -InFile $zipOutPath -TimeoutSec 10
+    Assert-True ([bool]$uploadResp.ok) 'POST /api/modpack/upload accepts raw binary ZIP stream'
+    Assert-True (-not [string]::IsNullOrWhiteSpace($uploadResp.packToken)) 'Upload returns packToken for apply'
+    Assert-Equal 1 @($uploadResp.plan.bundledMods).Count 'Uploaded ZIP preview lists 1 bundled mod'
+
+    # Verify-source rejects bad URL
+    $badVerifyStatus = 0
+    try {
+        Invoke-WebRequest -Uri "$baseUrl/api/modpack/verify-source" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"modId":"PackModA","url":"https://not-github.example/file.dll"}' -UseBasicParsing -TimeoutSec 5 | Out-Null
+    } catch {
+        if ($_.Exception.Response) { $badVerifyStatus = [int]$_.Exception.Response.StatusCode }
+    }
+    Assert-Equal 400 $badVerifyStatus 'POST /api/modpack/verify-source rejects non-GitHub URL with HTTP 400'
+
+    Assert-True ($html -match 'Version mismatch') 'Served ui.html includes Version mismatch badge'
+    Assert-True ($html -match 'mpIncludeLocal') 'Served ui.html includes Include local mods checkbox'
+    Assert-True ($html -match '\.nommpack') 'Served ui.html handles .nommpack file selection'
+    Assert-True ($html -match 'Replaces your custom build') 'Served ui.html warns when a bundled mod replaces a custom build'
+    Assert-True ($html -match 'kept-maps') 'Served ui.html uninstall confirm mentions local\kept-maps\'
+
     Write-Host 'Testing Custom Build detection & update confirmation guard...' -ForegroundColor Cyan
     Assert-True ($html -match '\.badge\.custom-build') 'Served ui.html includes Custom build badge styles'
     Assert-True ($html -match 'Custom build') 'Served ui.html includes Custom build badge text'

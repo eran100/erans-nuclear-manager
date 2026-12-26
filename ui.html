@@ -467,6 +467,7 @@
   .badge.local { background: var(--bg-neutral-badge); color: var(--text-dim); border: 1px solid var(--border); }
   .badge.pinned { background: var(--amber-soft); color: var(--text-amber); }
   .badge.custom-build { background: var(--amber-soft); color: var(--text-amber); border: 1px solid var(--amber-border); font-size: 10px; padding: 1px 6px; margin-left: 6px; font-weight: 650; }
+  .badge.version-mismatch { background: var(--red-soft); color: var(--text-red); border: 1px solid var(--red-border); font-size: 10px; padding: 1px 6px; margin-left: 6px; font-weight: 650; }
   .badge.error { background: var(--red-soft); color: var(--text-red); }
   .badge.rec { background: var(--green-soft); color: var(--text-green); margin-left: 8px; font-size: 10.5px; }
 
@@ -648,6 +649,45 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+  .mp-unverified-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--amber-border);
+    background: var(--amber-soft);
+    border-radius: var(--radius-sm);
+  }
+  .mp-verify-controls {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .mp-verify-controls input[type="url"] {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .mp-check-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev);
+  }
+  .mp-check-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  .mp-check-meta {
+    color: var(--text-dim);
+    font-size: 11.5px;
+  }
     flex-wrap: wrap;
   }
   .mp-list {
@@ -1684,17 +1724,23 @@
   </div>
   <div class="modal-body">
     <div id="mpPaneExport" class="mp-pane" role="tabpanel">
-      <div class="hint">Exports all currently <strong>enabled</strong> managed mods with their exact versions and download links into a tiny <code>.json</code> file you can send in Discord.</div>
+      <div class="hint">Exports all currently <strong>enabled</strong> managed mods with their exact versions and download links into a tiny <code>.json</code> file you can send in Discord (or opt in to bundle local mods/custom builds into a <code>.zip</code>).</div>
       <div id="mpExportSummary" class="notice" hidden></div>
+      <div id="mpExportUnverified" class="mp-pane" hidden></div>
       <div id="mpExportList" class="mp-list" hidden></div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="mpIncludeLocal">
+        <span>Include local mods and custom builds (exports a <code>.zip</code>)</span>
+      </label>
+      <div id="mpBundleList" class="mp-check-list" hidden></div>
       <div id="mpExportUnmanaged" class="notice warn" hidden></div>
     </div>
 
     <div id="mpPaneImport" class="mp-pane" role="tabpanel" hidden>
-      <div class="hint">Load a friend's mod pack <code>.json</code> file or paste its text below to preview changes before installing.</div>
+      <div class="hint">Load a friend's mod pack <code>.json</code> or <code>.zip</code> file, or paste pack JSON below to preview changes before installing.</div>
       <div class="mp-file-row">
-        <button type="button" id="mpChooseFileBtn">Choose .json File</button>
-        <input type="file" id="mpFileInput" accept=".json,application/json" hidden>
+        <button type="button" id="mpChooseFileBtn">Choose .json / .zip File</button>
+        <input type="file" id="mpFileInput" accept=".json,.zip,.nommpack,application/json,application/zip" hidden>
         <span class="hint" id="mpFileNameLabel">No file selected</span>
       </div>
       <div class="field">
@@ -2129,6 +2175,14 @@
         cbBadge.title = tip;
         tdInst.title = tip;
         tdInst.appendChild(cbBadge);
+      } else if (m.hasVersionMismatch) {
+        const mmBadge = document.createElement('span');
+        mmBadge.className = 'badge version-mismatch';
+        mmBadge.textContent = 'Version mismatch';
+        const tip = m.versionMismatchReason || `meta.json (${m.metaVersion}) differs from installed DLL (${m.dllPluginVersion})`;
+        mmBadge.title = tip;
+        tdInst.title = tip;
+        tdInst.appendChild(mmBadge);
       }
       tr.appendChild(tdInst);
 
@@ -2435,7 +2489,7 @@
 
   async function uninstallInstalledMod(mod, triggerBtn, opts = {}) {
     const dName = getModDisplayName(mod);
-    const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first.`);
+    const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first, and any custom maps (maps\\ or *.nomapz) will be kept in local\\kept-maps\\ and put back automatically when you reinstall this mod.`);
     if (!ok) return false;
     const origLabel = triggerBtn ? triggerBtn.textContent : 'Uninstall';
     if (triggerBtn) {
@@ -3061,6 +3115,12 @@
         cb.textContent = 'Custom build';
         cb.title = formatCustomBuildTooltip(mod);
         metaRow.appendChild(cb);
+      } else if (mod.hasVersionMismatch) {
+        const mm = document.createElement('span');
+        mm.className = 'badge version-mismatch';
+        mm.textContent = 'Version mismatch';
+        mm.title = mod.versionMismatchReason || `meta.json (${mod.metaVersion}) differs from installed DLL (${mod.dllPluginVersion})`;
+        metaRow.appendChild(mm);
       }
       const infoParts = [];
       if (mod.authors) infoParts.push(`by ${mod.authors}`);
@@ -4426,9 +4486,33 @@
     tab: 'export',
     exportedPack: null,
     exportedFileName: 'nuclear-option-modpack.json',
+    bundleableMods: [],
     importPack: null,
-    importPlan: null
+    importPlan: null,
+    importPackToken: '',
+    importFileName: ''
   };
+
+  function formatBytesHuman(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function getSelectedBundleIds() {
+    if (!$('mpIncludeLocal').checked) return [];
+    return Array.from($('mpBundleList').querySelectorAll('input[type="checkbox"][data-bundle-id]:checked'))
+      .map(el => el.getAttribute('data-bundle-id'))
+      .filter(Boolean);
+  }
+
+  function updateExportButtons() {
+    const isZip = $('mpIncludeLocal').checked && getSelectedBundleIds().length > 0;
+    $('mpDownloadBtn').textContent = isZip ? 'Download .zip' : 'Download .json';
+    $('mpCopyBtn').hidden = (mpState.tab !== 'export') || isZip;
+  }
 
   function setModPackTab(tab) {
     mpState.tab = tab;
@@ -4439,16 +4523,20 @@
     $('mpTabImport').setAttribute('aria-selected', !isExp ? 'true' : 'false');
     $('mpPaneExport').hidden = !isExp;
     $('mpPaneImport').hidden = isExp;
-    $('mpCopyBtn').hidden = !isExp;
     $('mpDownloadBtn').hidden = !isExp;
     $('mpApplyBtn').hidden = isExp;
+    updateExportButtons();
   }
 
   async function loadModPackExport() {
     $('mpExportSummary').className = 'notice';
     $('mpExportSummary').textContent = 'Reading enabled mods...';
     $('mpExportSummary').hidden = false;
+    $('mpExportUnverified').replaceChildren();
+    $('mpExportUnverified').hidden = true;
     $('mpExportList').hidden = true;
+    $('mpBundleList').replaceChildren();
+    $('mpBundleList').hidden = true;
     $('mpExportUnmanaged').hidden = true;
     $('mpCopyBtn').disabled = true;
     $('mpDownloadBtn').disabled = true;
@@ -4461,10 +4549,70 @@
       }
       mpState.exportedPack = res.pack;
       mpState.exportedFileName = res.fileName || 'nuclear-option-modpack.json';
+      mpState.bundleableMods = asArray(res.bundleableMods);
       const mods = asArray(res.pack.mods);
       const unmanaged = asArray(res.pack.unmanagedMods);
-      $('mpExportSummary').className = 'notice ok';
-      $('mpExportSummary').textContent = `${mods.length} enabled mod${mods.length === 1 ? '' : 's'} ready to share (exact versions included).`;
+      const unverified = mods.filter(m => m.sourceStatus === 'unverified' || m.hasVersionMismatch);
+      $('mpExportSummary').className = unverified.length > 0 ? 'notice warn' : 'notice ok';
+      $('mpExportSummary').textContent = unverified.length > 0
+        ? `${mods.length} enabled mod${mods.length === 1 ? '' : 's'} found, including ${unverified.length} mod${unverified.length === 1 ? '' : 's'} with a version mismatch or unverified link.`
+        : `${mods.length} enabled mod${mods.length === 1 ? '' : 's'} ready to share (exact versions included).`;
+
+      const unvBox = $('mpExportUnverified');
+      unvBox.replaceChildren();
+      for (const m of unverified) {
+        const card = document.createElement('div');
+        card.className = 'mp-unverified-row';
+        const title = document.createElement('div');
+        if (m.sourceStatus === 'unverified') {
+          const kind = m.hasVersionMismatch ? 'has a version mismatch' : 'is a custom build';
+          title.textContent = `Warning: ${m.displayName || m.id} ${kind} (DLL v${m.dllVersion || m.version}, meta.json v${m.metaVersion || '?'}). Its mismatched link was omitted. Paste the matching GitHub release asset URL to verify & remember it:`;
+        } else {
+          title.textContent = `Warning: ${m.displayName || m.id} has a version mismatch (meta.json v${m.metaVersion || '?'} vs DLL v${m.dllVersion || m.version}). Exporting the actual DLL version v${m.version} with its matching link.`;
+        }
+        card.appendChild(title);
+        if (m.sourceStatus === 'unverified') {
+          const row = document.createElement('div');
+          row.className = 'mp-verify-controls';
+          const inp = document.createElement('input');
+          inp.type = 'url';
+          inp.placeholder = 'https://github.com/owner/repo/releases/download/tag/file.dll';
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Verify & Save URL';
+          const status = document.createElement('div');
+          status.className = 'hint';
+          btn.addEventListener('click', async () => {
+            const url = inp.value.trim();
+            if (!url) return;
+            btn.disabled = true;
+            status.textContent = 'Downloading & checking DLL version...';
+            try {
+              const vRes = await api('/api/modpack/verify-source', {
+                method: 'POST',
+                body: { modId: m.id, url }
+              });
+              if (!vRes.ok) {
+                status.textContent = vRes.error || 'Verification failed.';
+                showToast(vRes.error || 'Verification failed.', 'err', 5000);
+              } else {
+                showToast(`Verified ${m.displayName || m.id} v${vRes.version}!`, 'ok');
+                await loadModPackExport();
+              }
+            } catch (err) {
+              status.textContent = err.message;
+            } finally {
+              btn.disabled = false;
+            }
+          });
+          row.appendChild(inp);
+          row.appendChild(btn);
+          card.appendChild(row);
+          card.appendChild(status);
+        }
+        unvBox.appendChild(card);
+      }
+      unvBox.hidden = unverified.length === 0;
 
       const listEl = $('mpExportList');
       listEl.replaceChildren();
@@ -4476,7 +4624,8 @@
           left.textContent = m.displayName || m.id;
           const right = document.createElement('span');
           right.className = 'mp-list-meta';
-          right.textContent = `v${m.version || '?'} · ${m.type === 'addon' ? 'addon' : 'plugin'}`;
+          const tag = m.sourceStatus === 'unverified' ? ' · unverified (no link)' : '';
+          right.textContent = `v${m.version || '?'} · ${m.type === 'addon' ? 'addon' : 'plugin'}${tag}`;
           row.appendChild(left);
           row.appendChild(right);
           listEl.appendChild(row);
@@ -4484,14 +4633,33 @@
         listEl.hidden = false;
       }
 
+      const bList = $('mpBundleList');
+      bList.replaceChildren();
+      for (const bm of mpState.bundleableMods) {
+        const lbl = document.createElement('label');
+        lbl.className = 'mp-check-item';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-bundle-id', bm.id);
+        cb.addEventListener('change', updateExportButtons);
+        const txt = document.createElement('span');
+        const kindLabel = bm.isCustomBuild ? 'custom build' : (bm.kind === 'file' ? 'loose file' : 'local folder');
+        txt.textContent = `${bm.displayName || bm.id} (${formatBytesHuman(bm.totalBytes)} · ${kindLabel})`;
+        lbl.appendChild(cb);
+        lbl.appendChild(txt);
+        bList.appendChild(lbl);
+      }
+      bList.hidden = !$('mpIncludeLocal').checked || mpState.bundleableMods.length === 0;
+
       if (unmanaged.length > 0) {
         const names = unmanaged.map(u => u.name).join(', ');
-        $('mpExportUnmanaged').textContent = `Local / unmanaged mods (${unmanaged.length}) cannot be auto-downloaded — share these manually if needed: ${names}`;
+        $('mpExportUnmanaged').textContent = `Local / unmanaged mods (${unmanaged.length}) cannot be auto-downloaded — share these manually or tick "Include local mods and custom builds" above: ${names}`;
         $('mpExportUnmanaged').hidden = false;
       }
 
       $('mpCopyBtn').disabled = false;
       $('mpDownloadBtn').disabled = false;
+      updateExportButtons();
     } catch (err) {
       $('mpExportSummary').className = 'notice err';
       $('mpExportSummary').textContent = `Export error: ${err.message}`;
@@ -4517,16 +4685,236 @@
     container.appendChild(grp);
   }
 
+  function updateImportApplyState() {
+    if (!mpState.importPlan) {
+      $('mpApplyBtn').disabled = true;
+      return;
+    }
+    const p = mpState.importPlan;
+    const baseActionable = asArray(p.install).length + asArray(p.versionChange).length + asArray(p.enable).length + asArray(p.disable).length;
+    const confirmedCustom = $('mpPreviewBox').querySelectorAll('input[data-custom-id]:checked').length;
+    const approvedBundled = $('mpPreviewBox').querySelectorAll('input[data-bundled-id]:checked').length;
+    $('mpApplyBtn').disabled = (baseActionable + confirmedCustom + approvedBundled) === 0;
+  }
+
+  function renderModPackPlan(plan) {
+    const notice = $('mpImportNotice');
+    const previewBox = $('mpPreviewBox');
+    previewBox.replaceChildren();
+    mpState.importPlan = plan;
+
+    const inst = asArray(plan.install);
+    const chg = asArray(plan.versionChange);
+    const ena = asArray(plan.enable);
+    const exact = asArray(plan.alreadyExact);
+    const dis = asArray(plan.disable);
+    const customBuilds = asArray(plan.customBuilds);
+    const bundledMods = asArray(plan.bundledMods);
+    const mapFiles = asArray(plan.mapFiles);
+    const manual = asArray(plan.manualMods);
+    const warns = asArray(plan.warnings);
+
+    const actionable = inst.length + chg.length + ena.length + dis.length;
+    if (actionable === 0 && customBuilds.length === 0 && bundledMods.length === 0) {
+      notice.className = 'notice ok';
+      notice.textContent = 'Your installed mods already match this mod pack — no changes needed!';
+    } else {
+      notice.className = 'notice';
+      const extraNote = (customBuilds.length > 0 || bundledMods.length > 0)
+        ? ' Custom builds and bundled files are unticked by default — review and tick any you want to apply.'
+        : '';
+      notice.textContent = `Ready to apply ${actionable} automatic change${actionable === 1 ? '' : 's'}.${extraNote}`;
+    }
+    notice.hidden = false;
+
+    const fmtVersionDetail = (m) => {
+      const dllV = m.installedDllVersion || '';
+      const metaV = m.installedMetaVersion || '';
+      const diffDetail = (dllV && metaV && dllV !== metaV) ? ` [installed DLL v${dllV}, meta v${metaV}]` : '';
+      return `${m.displayName || m.id} (v${m.currentVersion || '?'}${diffDetail} → pack v${m.targetVersion || '?'})${m.currentlyDisabled ? ' [currently disabled]' : ''}`;
+    };
+
+    appendPlanGroup(previewBox, 'Install', 'install', inst, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
+    appendPlanGroup(previewBox, 'Change version', 'change', chg, fmtVersionDetail);
+    appendPlanGroup(previewBox, 'Enable (already exact version)', 'enable', ena, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
+    appendPlanGroup(previewBox, 'Disable (not in this pack)', 'disable', dis, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
+
+    if (customBuilds.length > 0) {
+      const grp = document.createElement('div');
+      grp.className = 'mp-group';
+      const head = document.createElement('div');
+      head.className = 'mp-group-title change';
+      head.textContent = `Custom builds — keeping yours by default (${customBuilds.length})`;
+      grp.appendChild(head);
+      const list = document.createElement('div');
+      list.className = 'mp-check-list';
+      for (const cb of customBuilds) {
+        const lbl = document.createElement('label');
+        lbl.className = 'mp-check-item';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.setAttribute('data-custom-id', cb.id);
+        chk.addEventListener('change', updateImportApplyState);
+        const span = document.createElement('span');
+        const actLabel = cb.action === 'disable'
+          ? `Disable custom build (DLL v${cb.installedDllVersion || cb.currentVersion}, meta v${cb.installedMetaVersion || '?'})`
+          : (cb.action === 'replaceLocal'
+            ? `Replace existing local folder without meta.json (${cb.installedDllVersion ? 'DLL v' + cb.installedDllVersion : 'local'} → pack v${cb.targetVersion || '?'})`
+            : `Replace custom build (DLL v${cb.installedDllVersion || cb.currentVersion}, meta v${cb.installedMetaVersion || '?'} → pack v${cb.targetVersion || '?'})`);
+        span.textContent = `${cb.displayName || cb.id}: ${actLabel}`;
+        lbl.appendChild(chk);
+        lbl.appendChild(span);
+        list.appendChild(lbl);
+      }
+      grp.appendChild(list);
+      previewBox.appendChild(grp);
+    }
+
+    if (bundledMods.length > 0) {
+      const grp = document.createElement('div');
+      grp.className = 'mp-group';
+      const head = document.createElement('div');
+      head.className = 'mp-group-title install';
+      head.textContent = `Bundled local mods / custom builds — approve each to install (${bundledMods.length})`;
+      grp.appendChild(head);
+      const list = document.createElement('div');
+      list.className = 'mp-check-list';
+      for (const bm of bundledMods) {
+        const wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.flexDirection = 'column';
+        wrap.style.gap = '4px';
+
+        const lbl = document.createElement('label');
+        lbl.className = 'mp-check-item';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.setAttribute('data-bundled-id', bm.id);
+        chk.addEventListener('change', updateImportApplyState);
+
+        const span = document.createElement('span');
+        const verPart = bm.isInstalled
+          ? ` (installed v${bm.installedVersion || '?'} → bundled v${bm.version || 'local'})`
+          : (bm.version ? ` (v${bm.version})` : '');
+        span.textContent = `${bm.displayName || bm.id}${verPart} · ${formatBytesHuman(bm.totalBytes)}, ${bm.fileCount || 0} file(s)`;
+        if (bm.replacesCustomBuild) {
+          const cbWarn = document.createElement('span');
+          cbWarn.className = 'badge custom-build';
+          cbWarn.textContent = 'Replaces your custom build';
+          span.appendChild(cbWarn);
+        }
+        lbl.appendChild(chk);
+        lbl.appendChild(span);
+        wrap.appendChild(lbl);
+
+        if (bm.replacesCustomBuild) {
+          const confirmLbl = document.createElement('label');
+          confirmLbl.className = 'mp-check-item';
+          confirmLbl.style.marginLeft = '22px';
+          const confirmChk = document.createElement('input');
+          confirmChk.type = 'checkbox';
+          confirmChk.setAttribute('data-custom-id', bm.id);
+          confirmChk.addEventListener('change', updateImportApplyState);
+          const confirmTxt = document.createElement('span');
+          confirmTxt.className = 'mp-check-meta';
+          confirmTxt.textContent = `Confirm replacing my custom build (${bm.displayName || bm.id})`;
+          confirmLbl.appendChild(confirmChk);
+          confirmLbl.appendChild(confirmTxt);
+          wrap.appendChild(confirmLbl);
+        }
+
+        const allFiles = asArray(bm.fileNames);
+        if (allFiles.length > 0) {
+          if (allFiles.length <= 4) {
+            const fLine = document.createElement('div');
+            fLine.className = 'mp-check-meta';
+            fLine.style.marginLeft = '22px';
+            fLine.textContent = `Files: ${allFiles.join(', ')}`;
+            wrap.appendChild(fLine);
+          } else {
+            const det = document.createElement('details');
+            det.className = 'mp-check-meta';
+            det.style.marginLeft = '22px';
+            const sum = document.createElement('summary');
+            sum.textContent = `View all ${allFiles.length} files (${allFiles.slice(0, 4).join(', ')}…)`;
+            det.appendChild(sum);
+            const ul = document.createElement('ul');
+            ul.className = 'mp-group-items';
+            for (const fn of allFiles) {
+              const li = document.createElement('li');
+              li.textContent = fn;
+              ul.appendChild(li);
+            }
+            det.appendChild(ul);
+            wrap.appendChild(det);
+          }
+        }
+        list.appendChild(wrap);
+      }
+      grp.appendChild(list);
+      previewBox.appendChild(grp);
+    }
+
+    appendPlanGroup(previewBox, 'Already exact', 'exact', exact, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
+
+    if (mapFiles.length > 0) {
+      const w = document.createElement('div');
+      w.className = 'notice';
+      const lines = mapFiles.map(mf => `${mf.name} (${formatBytesHuman(mf.size)}, sha256: ${String(mf.sha256 || '').slice(0, 12)}…)`);
+      w.textContent = `Map files (.nomapz) left out of the pack — copy these manually if needed: ${lines.join('; ')}`;
+      previewBox.appendChild(w);
+    }
+
+    if (manual.length > 0) {
+      const w = document.createElement('div');
+      w.className = 'notice warn';
+      w.textContent = `Manual / local / unverified mods (${manual.length}) — get these from your friend: ${manual.map(u => u.name).join(', ')}`;
+      previewBox.appendChild(w);
+    }
+    for (const msg of warns) {
+      const w = document.createElement('div');
+      w.className = 'notice warn';
+      w.textContent = msg;
+      previewBox.appendChild(w);
+    }
+    previewBox.hidden = previewBox.childNodes.length === 0;
+    updateImportApplyState();
+  }
+
   async function runModPackPreview() {
     const raw = $('mpPasteInput').value.trim();
     const notice = $('mpImportNotice');
     const previewBox = $('mpPreviewBox');
     previewBox.replaceChildren();
     previewBox.hidden = true;
-    mpState.importPack = null;
     mpState.importPlan = null;
     $('mpApplyBtn').disabled = true;
 
+    const disableOthers = $('mpDisableOthers').checked;
+    if (mpState.importPackToken && !raw) {
+      notice.className = 'notice';
+      notice.textContent = 'Checking your installed mods...';
+      notice.hidden = false;
+      try {
+        const res = await api('/api/modpack/preview', {
+          method: 'POST',
+          body: { packToken: mpState.importPackToken, disableOthers, fileName: mpState.importFileName }
+        });
+        if (!res.ok || !res.plan) {
+          notice.className = 'notice err';
+          notice.textContent = res.error || 'Could not preview mod pack.';
+          return;
+        }
+        renderModPackPlan(res.plan);
+      } catch (err) {
+        notice.className = 'notice err';
+        notice.textContent = `Preview failed: ${err.message}`;
+      }
+      return;
+    }
+
+    mpState.importPack = null;
+    mpState.importPackToken = '';
     if (!raw) {
       notice.hidden = true;
       return;
@@ -4546,10 +4934,9 @@
     notice.hidden = false;
 
     try {
-      const disableOthers = $('mpDisableOthers').checked;
       const res = await api('/api/modpack/preview', {
         method: 'POST',
-        body: { pack: parsed, disableOthers }
+        body: { pack: parsed, disableOthers, fileName: mpState.importFileName }
       });
       if (!res.ok || !res.plan) {
         notice.className = 'notice err';
@@ -4557,47 +4944,7 @@
         return;
       }
       mpState.importPack = parsed;
-      mpState.importPlan = res.plan;
-
-      const p = res.plan;
-      const inst = asArray(p.install);
-      const chg = asArray(p.versionChange);
-      const ena = asArray(p.enable);
-      const exact = asArray(p.alreadyExact);
-      const dis = asArray(p.disable);
-      const manual = asArray(p.manualMods);
-      const warns = asArray(p.warnings);
-
-      const actionable = inst.length + chg.length + ena.length + dis.length;
-      if (actionable === 0) {
-        notice.className = 'notice ok';
-        notice.textContent = 'Your installed mods already match this mod pack — no changes needed!';
-        $('mpApplyBtn').disabled = true;
-      } else {
-        notice.className = 'notice';
-        notice.textContent = `Ready to apply ${actionable} change${actionable === 1 ? '' : 's'}. Review below and click Apply Mod Pack.`;
-        $('mpApplyBtn').disabled = false;
-      }
-
-      appendPlanGroup(previewBox, 'Install', 'install', inst, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
-      appendPlanGroup(previewBox, 'Change version', 'change', chg, m => `${m.displayName || m.id} (v${m.currentVersion || '?'} → v${m.targetVersion || '?'})${m.currentlyDisabled ? ' [currently disabled]' : ''}`);
-      appendPlanGroup(previewBox, 'Enable (already exact version)', 'enable', ena, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
-      appendPlanGroup(previewBox, 'Disable (not in this pack)', 'disable', dis, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
-      appendPlanGroup(previewBox, 'Already exact', 'exact', exact, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
-
-      if (manual.length > 0) {
-        const w = document.createElement('div');
-        w.className = 'notice warn';
-        w.textContent = `Manual / local mods in this pack (${manual.length}) — get these files directly from your friend: ${manual.map(u => u.name).join(', ')}`;
-        previewBox.appendChild(w);
-      }
-      for (const msg of warns) {
-        const w = document.createElement('div');
-        w.className = 'notice warn';
-        w.textContent = msg;
-        previewBox.appendChild(w);
-      }
-      previewBox.hidden = previewBox.childNodes.length === 0;
+      renderModPackPlan(res.plan);
     } catch (err) {
       notice.className = 'notice err';
       notice.textContent = `Preview failed: ${err.message}`;
@@ -4606,9 +4953,15 @@
 
   $('modPackBtn').addEventListener('click', () => {
     setModPackTab('export');
+    $('mpIncludeLocal').checked = false;
     $('mpImportNotice').hidden = true;
     $('modPackDialog').showModal();
     loadModPackExport();
+  });
+
+  $('mpIncludeLocal').addEventListener('change', () => {
+    $('mpBundleList').hidden = !$('mpIncludeLocal').checked || mpState.bundleableMods.length === 0;
+    updateExportButtons();
   });
 
   $('mpTabExport').addEventListener('click', () => {
@@ -4637,20 +4990,57 @@
     }
   });
 
-  $('mpDownloadBtn').addEventListener('click', () => {
+  $('mpDownloadBtn').addEventListener('click', async () => {
     if (!mpState.exportedPack) return;
+    const selectedBundles = getSelectedBundleIds();
+    if ($('mpIncludeLocal').checked && selectedBundles.length > 0) {
+      $('mpDownloadBtn').disabled = true;
+      try {
+        const resp = await fetch('/api/modpack/export/zip', {
+          method: 'POST',
+          headers: { 'X-Session-Token': SESSION_TOKEN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ includeModIds: selectedBundles })
+        });
+        if (!resp.ok) {
+          let errMsg = `HTTP ${resp.status}`;
+          try { const j = await resp.json(); if (j.error) errMsg = j.error; } catch (_) {}
+          showToast(`ZIP export failed: ${errMsg}`, 'err', 5000);
+          return;
+        }
+        const blob = await resp.blob();
+        const zipName = (mpState.exportedFileName || 'nuclear-option-modpack.json').replace(/\.json$/i, '.zip');
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = zipName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        addLog(`Exported mod pack zip ${zipName}.`, 'ok');
+        showToast(`Downloaded ${zipName}`, 'ok');
+      } catch (err) {
+        showToast(`ZIP export failed: ${err.message}`, 'err', 5000);
+      } finally {
+        $('mpDownloadBtn').disabled = false;
+      }
+      return;
+    }
+
     const text = JSON.stringify(mpState.exportedPack, null, 2);
     const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
+    const fname = mpState.exportedFileName || 'nuclear-option-modpack.json';
     const a = document.createElement('a');
     a.href = url;
-    a.download = mpState.exportedFileName || 'nuclear-option-modpack.json';
+    a.download = fname;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    addLog(`Exported mod pack ${a.download}.`, 'ok');
-    showToast(`Downloaded ${a.download}`, 'ok');
+    api('/api/modpack/log-export', { method: 'POST', body: { fileName: fname, pack: mpState.exportedPack } }).catch(() => {});
+    addLog(`Exported mod pack ${fname}.`, 'ok');
+    showToast(`Downloaded ${fname}`, 'ok');
   });
 
   $('mpChooseFileBtn').addEventListener('click', () => $('mpFileInput').click());
@@ -4659,7 +5049,49 @@
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     $('mpFileNameLabel').textContent = file.name;
+    mpState.importFileName = file.name;
+    const lowerName = file.name.toLowerCase();
     try {
+      if (lowerName.endsWith('.nommpack')) {
+        mpState.importPack = null;
+        mpState.importPlan = null;
+        mpState.importPackToken = '';
+        $('mpPasteInput').value = '';
+        $('mpPreviewBox').replaceChildren();
+        $('mpPreviewBox').hidden = true;
+        $('mpApplyBtn').disabled = true;
+        $('mpImportNotice').className = 'notice err';
+        $('mpImportNotice').textContent = 'This is a NOMM pack (.nommpack) and is not supported here. Use a .json or .zip pack exported by Eran\'s Nuclear Manager.';
+        $('mpImportNotice').hidden = false;
+        return;
+      }
+      if (lowerName.endsWith('.zip')) {
+        $('mpPasteInput').value = '';
+        $('mpPreviewBox').replaceChildren();
+        $('mpPreviewBox').hidden = true;
+        $('mpApplyBtn').disabled = true;
+        $('mpImportNotice').className = 'notice';
+        $('mpImportNotice').textContent = 'Uploading & verifying mod pack zip...';
+        $('mpImportNotice').hidden = false;
+        const disableOthers = $('mpDisableOthers').checked;
+        const upUrl = `/api/modpack/upload?disableOthers=${disableOthers ? 'true' : 'false'}&fileName=${encodeURIComponent(file.name)}`;
+        const resp = await fetch(upUrl, {
+          method: 'POST',
+          headers: { 'X-Session-Token': SESSION_TOKEN, 'Content-Type': 'application/zip' },
+          body: file
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.ok || !res.plan) {
+          $('mpImportNotice').className = 'notice err';
+          $('mpImportNotice').textContent = (res && res.error) ? res.error : 'Could not verify mod pack zip.';
+          return;
+        }
+        mpState.importPack = res.pack;
+        mpState.importPackToken = res.packToken || '';
+        renderModPackPlan(res.plan);
+        return;
+      }
+      mpState.importPackToken = '';
       const text = await file.text();
       $('mpPasteInput').value = text;
       await runModPackPreview();
@@ -4674,21 +5106,38 @@
 
   $('mpPreviewBtn').addEventListener('click', () => runModPackPreview());
   $('mpDisableOthers').addEventListener('change', () => {
-    if ($('mpPasteInput').value.trim()) runModPackPreview();
+    if ($('mpPasteInput').value.trim() || mpState.importPackToken) runModPackPreview();
   });
 
   $('mpApplyBtn').addEventListener('click', async () => {
-    if (!mpState.importPack || state.busy) return;
+    if ((!mpState.importPack && !mpState.importPackToken) || state.busy) return;
+    const confirmCustomBuild = Array.from($('mpPreviewBox').querySelectorAll('input[data-custom-id]:checked'))
+      .map(el => el.getAttribute('data-custom-id'))
+      .filter(Boolean);
+    const approvedBundledIds = Array.from($('mpPreviewBox').querySelectorAll('input[data-bundled-id]:checked'))
+      .map(el => el.getAttribute('data-bundled-id'))
+      .filter(Boolean);
     state.busy = true;
     $('mpApplyBtn').disabled = true;
     const disableOthers = $('mpDisableOthers').checked;
+    const reqBody = {
+      disableOthers,
+      confirmCustomBuild,
+      approvedBundledIds,
+      packName: mpState.importFileName || 'modpack.json'
+    };
+    if (mpState.importPackToken) {
+      reqBody.packToken = mpState.importPackToken;
+    } else {
+      reqBody.pack = mpState.importPack;
+    }
     $('modPackDialog').close();
     showProgress('Applying mod pack...', 0, 0);
     addLog('Applying mod pack...', 'info');
     try {
       const res = await apiStream(
         '/api/modpack/apply/stream',
-        { method: 'POST', body: { pack: mpState.importPack, disableOthers } },
+        { method: 'POST', body: reqBody },
         (ev) => showProgress(ev.message || 'Applying mod pack...', ev.current || 0, ev.total || 0)
       );
       hideProgress();

@@ -192,7 +192,7 @@ try {
     )
     $idx = Build-NomnomIndex -ManifestArray $fakeManifest
     $scanA = Get-InstalledMods -GameDir $mockGame -Config $cfg -NomnomIndex $idx
-    $resA = Invoke-NommHandoff -GitHubMod $scanA.GitHubMods[0] -NomnomRecord $idx.ByRepo['author/mynewmod'][0] -GameDir $mockGame -Config $cfg
+    $resA = Invoke-NommHandoff -GitHubMod $scanA.GitHubMods[0] -NomnomRecord $idx.ByRepo['author/mynewmod'][0] -GameDir $mockGame -Config $cfg -SkipProcessCheck
     Assert-True (-not $resA.Upgraded) 'Handoff kept newer local version without downgrading'
     Assert-Equal '1.5.0' $resA.Version 'Handoff preserved version 1.5.0'
     Assert-True (Test-Path -LiteralPath (Join-Path $mockGame 'BepInEx\plugins\author.mynewmod\MyNewMod_1.5.0.dll')) 'Folder moved to official NOMM id path'
@@ -224,7 +224,7 @@ try {
     )
     $idxB = Build-NomnomIndex -ManifestArray $fakeManifestB
     $scanB = Get-InstalledMods -GameDir $mockGame -Config $cfg -NomnomIndex $idxB
-    $resB = Invoke-NommHandoff -GitHubMod $scanB.GitHubMods[0] -NomnomRecord $idxB.ByRepo['author/upgrademod'][0] -GameDir $mockGame -Config $cfg -DownloadOverridePath $upgradeAsset
+    $resB = Invoke-NommHandoff -GitHubMod $scanB.GitHubMods[0] -NomnomRecord $idxB.ByRepo['author/upgrademod'][0] -GameDir $mockGame -Config $cfg -DownloadOverridePath $upgradeAsset -SkipProcessCheck
     Assert-True $resB.Upgraded 'Handoff upgraded when NOMNOM version > local version'
     Assert-Equal '2.0.0' $resB.Version 'Handoff upgraded version to 2.0.0'
 
@@ -860,6 +860,1280 @@ try {
     # Export-ModPack includes enabled local mods in unmanagedMods (and excludes disabled ones)
     $locPack = Export-ModPack -GameDir $locGame -Config $locCfg
     Assert-Equal 3 @($locPack.unmanagedMods).Count 'Export-ModPack lists the 3 currently enabled local mods (MyLocalPlugin, LocalJetAddon, LooseAddon.nobp)'
+
+    # Helper to compile tiny managed DLLs with [BepInPlugin] in temp folders only
+    function New-SyntheticPluginDll {
+        param(
+            [Parameter(Mandatory = $true)][string]$OutputPath,
+            [Parameter(Mandatory = $true)][string]$Guid,
+            [Parameter(Mandatory = $true)][string]$PluginName,
+            [Parameter(Mandatory = $true)][string]$Version,
+            [string]$ProductVersion = ''
+        )
+        $parentDir = Split-Path -Parent $OutputPath
+        if (-not (Test-Path -LiteralPath $parentDir)) {
+            New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+        }
+        $infoAttr = if (-not [string]::IsNullOrWhiteSpace($ProductVersion)) {
+            "[assembly: System.Reflection.AssemblyInformationalVersion(`"$ProductVersion`")]"
+        } else { '' }
+        $safeClass = 'Plugin_' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+        $src = @"
+using System;
+$infoAttr
+namespace BepInEx {
+    [AttributeUsage(AttributeTargets.Class)]
+    public class BepInPlugin : Attribute {
+        public string GUID { get; private set; }
+        public string Name { get; private set; }
+        public string Version { get; private set; }
+        public BepInPlugin(string guid, string name, string version) {
+            GUID = guid; Name = name; Version = version;
+        }
+    }
+}
+namespace SyntheticTest {
+    [BepInEx.BepInPlugin("$Guid", "$PluginName", "$Version")]
+    public class $safeClass {}
+}
+"@
+        Add-Type -TypeDefinition $src -OutputAssembly $OutputPath -OutputType Library
+    }
+
+    Write-Host '19. Mod Pack Export: custom build URL safety & verified custom source' -ForegroundColor Cyan
+    $expGame = Join-Path $tempRoot 'ExportCustomGame'
+    $expCustomDir = Join-Path $expGame 'BepInEx\plugins\NOCustomMaps'
+    $expNormalDir = Join-Path $expGame 'BepInEx\plugins\NormalMod'
+    New-Item -ItemType Directory -Path $expCustomDir, $expNormalDir -Force | Out-Null
+
+    New-SyntheticPluginDll -OutputPath (Join-Path $expCustomDir 'NOCustomMaps.dll') -Guid 'NOCustomMaps' -PluginName 'NOCustomMaps' -Version '1.5.1'
+    Write-Utf8NoBom -Path (Join-Path $expCustomDir 'meta.json') -Content '{"id":"NOCustomMaps","artifact":{"fileName":"NOCustomMaps_1.4.2.dll","version":"1.4.2","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/NOCustomMaps/releases/download/v1.4.2/NOCustomMaps_1.4.2.dll","hash":"sha256:old","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    New-SyntheticPluginDll -OutputPath (Join-Path $expNormalDir 'NormalMod.dll') -Guid 'NormalMod' -PluginName 'NormalMod' -Version '1.0.0'
+    Write-Utf8NoBom -Path (Join-Path $expNormalDir 'meta.json') -Content '{"id":"NormalMod","artifact":{"fileName":"NormalMod_1.0.0.dll","version":"1.0.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/NormalMod/releases/download/v1.0.0/NormalMod_1.0.0.dll","hash":"sha256:norm","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    $expCfg = Get-DefaultConfig
+    $expPack = Export-ModPack -GameDir $expGame -Config $expCfg
+    $expCustom = @($expPack.mods | Where-Object { $_.id -eq 'NOCustomMaps' })[0]
+    $expNormal = @($expPack.mods | Where-Object { $_.id -eq 'NormalMod' })[0]
+
+    Assert-Equal '1.5.1' $expCustom.version 'Custom build exports real DLL version 1.5.1'
+    Assert-Equal '1.4.2' $expCustom.metaVersion 'Custom build exports metaVersion 1.4.2'
+    Assert-Equal '1.5.1' $expCustom.dllVersion 'Custom build exports dllVersion 1.5.1'
+    Assert-True ([bool]$expCustom.isCustomBuild) 'Custom build sets isCustomBuild=true'
+    Assert-Equal '' $expCustom.downloadUrl 'Custom build NEVER exports 1.4.2 meta.json downloadUrl for 1.5.1 DLL'
+    Assert-Equal 'unverified' $expCustom.sourceStatus 'Custom build sets sourceStatus=unverified'
+
+    Assert-Equal '1.0.0' $expNormal.version 'Normal mod exports version 1.0.0 unchanged'
+    Assert-Equal '1.0.0' $expNormal.metaVersion 'Normal mod exports metaVersion 1.0.0'
+    Assert-Equal '1.0.0' $expNormal.dllVersion 'Normal mod exports dllVersion 1.0.0'
+    Assert-True (-not [bool]$expNormal.isCustomBuild) 'Normal mod sets isCustomBuild=false'
+    Assert-Equal 'https://github.com/orig/NormalMod/releases/download/v1.0.0/NormalMod_1.0.0.dll' $expNormal.downloadUrl 'Normal mod keeps downloadUrl unchanged'
+    Assert-Equal 'verified' $expNormal.sourceStatus 'Normal mod sets sourceStatus=verified'
+
+    # Verify custom GitHub release asset URL (different repo allowed; DLL version must match)
+    $wrongAssetDll = Join-Path $tempRoot 'wrong_142.dll'
+    $rightAssetDll = Join-Path $tempRoot 'right_151.dll'
+    New-SyntheticPluginDll -OutputPath $wrongAssetDll -Guid 'NOCustomMaps' -PluginName 'NOCustomMaps' -Version '1.4.2'
+    New-SyntheticPluginDll -OutputPath $rightAssetDll -Guid 'NOCustomMaps' -PluginName 'NOCustomMaps' -Version '1.5.1'
+
+    $badVerify = Set-VerifiedCustomModSource -ModId 'NOCustomMaps' -Url 'https://github.com/forkuser/NOCustomMaps-Fork/releases/download/v1.4.2/NOCustomMaps.dll' -GameDir $expGame -Config $expCfg -DownloadOverridePath $wrongAssetDll
+    Assert-True (-not $badVerify.Ok) 'Rejects custom URL when downloaded DLL version (1.4.2) != installed DLL (1.5.1)'
+
+    $goodVerify = Set-VerifiedCustomModSource -ModId 'NOCustomMaps' -Url 'https://github.com/forkuser/NOCustomMaps-Fork/releases/download/v1.5.1/NOCustomMaps.dll' -GameDir $expGame -Config $expCfg -DownloadOverridePath $rightAssetDll
+    Assert-True $goodVerify.Ok 'Accepts custom URL from different repo when downloaded DLL matches installed 1.5.1'
+
+    $expPackAfter = Export-ModPack -GameDir $expGame -Config $expCfg
+    $expCustomAfter = @($expPackAfter.mods | Where-Object { $_.id -eq 'NOCustomMaps' })[0]
+    Assert-Equal 'verified' $expCustomAfter.sourceStatus 'Remembered verified URL changes sourceStatus to verified'
+    Assert-Equal 'https://github.com/forkuser/NOCustomMaps-Fork/releases/download/v1.5.1/NOCustomMaps.dll' $expCustomAfter.downloadUrl 'Exports remembered verified URL'
+    Assert-Equal 'forkuser/NOCustomMaps-Fork' $expCustomAfter.repo 'Exports repo from verified custom URL'
+
+    Write-Host '20. Mod Pack Import: pre-install DLL/URL version check & unverified custom handling' -ForegroundColor Cyan
+    $impGame = Join-Path $tempRoot 'ImportVerifyGame'
+    $impMapsDir = Join-Path $impGame 'BepInEx\plugins\NOCustomMaps'
+    New-Item -ItemType Directory -Path $impMapsDir -Force | Out-Null
+    $origMapsDllPath = Join-Path $impMapsDir 'NOCustomMaps.dll'
+    New-SyntheticPluginDll -OutputPath $origMapsDllPath -Guid 'NOCustomMaps' -PluginName 'NOCustomMaps' -Version '1.4.0'
+    $origMapsMetaJson = '{"id":"NOCustomMaps","artifact":{"fileName":"NOCustomMaps_1.4.0.dll","version":"1.4.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/NOCustomMaps/releases/download/v1.4.0/NOCustomMaps_1.4.0.dll","hash":"sha256:orig","extends":null,"dependencies":[],"incompatibilities":[]}}'
+    Write-Utf8NoBom -Path (Join-Path $impMapsDir 'meta.json') -Content $origMapsMetaJson
+    $origDllBytes = [System.IO.File]::ReadAllBytes($origMapsDllPath)
+
+    # Downloaded assets:
+    # 1) Buggy old pack: pack says 1.5.1, URL says v1.4.2, DLL is 1.4.2 -> MUST BLOCK
+    # 2) Upstream quirk: pack says 2.2.6, URL says v2.2.6, DLL is 2.2.5 -> MUST INSTALL
+    # 3) Unverified custom build with no URL and no bundled files -> MUST report "get this from your friend", never fallback
+    $dlMaps142 = Join-Path $tempRoot 'dl_NOCustomMaps_1.4.2.dll'
+    $dlWingmen225 = Join-Path $tempRoot 'dl_NoWingmen_2.2.6.dll'
+    New-SyntheticPluginDll -OutputPath $dlMaps142 -Guid 'NOCustomMaps' -PluginName 'NOCustomMaps' -Version '1.4.2'
+    New-SyntheticPluginDll -OutputPath $dlWingmen225 -Guid 'NoWingmen' -PluginName 'NoWingmen' -Version '2.2.5'
+
+    $impPack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'NOCustomMaps'; displayName = 'NOCustomMaps'; source = 'NOMM'; type = 'plugin'
+                version = '1.5.1'; fileName = 'NOCustomMaps_1.4.2.dll'
+                downloadUrl = 'https://github.com/orig/NOCustomMaps/releases/download/v1.4.2/NOCustomMaps_1.4.2.dll'
+                repo = 'orig/NOCustomMaps'
+            },
+            [pscustomobject]@{
+                id = 'NoWingmen'; displayName = 'NoWingmen'; source = 'NOMM'; type = 'plugin'
+                version = '2.2.6'; fileName = 'NoWingmen_2.2.6.dll'
+                downloadUrl = 'https://github.com/orig/NoWingmen/releases/download/v2.2.6/NoWingmen_2.2.6.dll'
+                repo = 'orig/NoWingmen'
+            },
+            [pscustomobject]@{
+                id = 'UnverifiedCustom'; displayName = 'UnverifiedCustom'; source = 'NOMM'; type = 'plugin'
+                version = '0.9.9'; isCustomBuild = $true; sourceStatus = 'unverified'
+                fileName = ''; downloadUrl = ''; repo = 'orig/UnverifiedCustom'
+            }
+        )
+        unmanagedMods = @()
+    }
+
+    $impCfg = Get-DefaultConfig
+    $impPlan = Get-ModPackPlan -Pack $impPack -GameDir $impGame -Config $impCfg -DisableOthers $false
+    Assert-True (@($impPlan.install | Where-Object { $_.id -eq 'UnverifiedCustom' }).Count -eq 0) 'Unverified custom build with no URL is not queued for auto-download'
+    Assert-True (@($impPlan.manualMods | Where-Object { $_.name -like '*UnverifiedCustom*' -or (Get-ObjectProperty -Object $_ -Name 'id' -Default '') -eq 'UnverifiedCustom' }).Count -ge 1) 'Unverified custom build appears in manualMods (get from friend)'
+
+    $unverifiedResolverCalled = $false
+    $impResolver = {
+        param($packMod)
+        switch ($packMod.id) {
+            'NOCustomMaps' { return [pscustomobject]@{ Path = $dlMaps142; FileName = 'NOCustomMaps_1.4.2.dll'; Version = '1.5.1'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false } }
+            'NoWingmen'    { return [pscustomobject]@{ Path = $dlWingmen225; FileName = 'NoWingmen_2.2.6.dll'; Version = '2.2.6'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false } }
+            'UnverifiedCustom' { $script:unverifiedResolverCalled = $true; throw 'Should never try to download unverified custom build' }
+            default { throw "Unexpected mod $($packMod.id)" }
+        }
+    }
+
+    $impRes = Invoke-ModPackApply -Pack $impPack -GameDir $impGame -Config $impCfg -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $impResolver
+    Assert-Equal 1 $impRes.errors.Count 'Mismatched 1.5.1 pack with 1.4.2 URL+DLL is blocked with 1 error'
+    Assert-True ($impRes.errors[0].error -match '1\.5\.1' -and $impRes.errors[0].error -match '1\.4\.2') 'Block error reports expected (1.5.1) and actual (1.4.2) versions'
+    $afterDllBytes = [System.IO.File]::ReadAllBytes($origMapsDllPath)
+    Assert-Equal ([System.BitConverter]::ToString($origDllBytes)) ([System.BitConverter]::ToString($afterDllBytes)) 'Blocked mod DLL left byte-identical'
+    $afterMapsMeta = Read-JsonFile -Path (Join-Path $impMapsDir 'meta.json')
+    Assert-Equal '1.4.0' $afterMapsMeta.artifact.version 'Blocked mod meta.json left unchanged (never written as 1.5.1)'
+    Assert-Equal 1 $impRes.installed.Count 'Other mod (NoWingmen with older DLL 2.2.5 but matching URL 2.2.6) still installs'
+    Assert-Equal 'NoWingmen' $impRes.installed[0].id 'NoWingmen installed cleanly'
+    Assert-True (-not $unverifiedResolverCalled) 'Unverified custom build was never downloaded or replaced by catalog'
+    Assert-True (@($impRes.warnings | Where-Object { $_ -match 'UnverifiedCustom' -and $_ -match 'friend' }).Count -ge 1) 'Unverified custom build reported as get this from your friend'
+
+    Write-Host '21. Scanner: mislabelled older DLL version mismatch & preview version details' -ForegroundColor Cyan
+    $mmFlag = Test-CustomBuildMismatch -MetaVersion '1.5.1' -DllMeta ([pscustomobject]@{
+        PluginName = 'NOCustomMaps'; PluginVersion = '1.4.2'; ProductVersion = '1.4.2'
+    }) -FileName 'NOCustomMaps_1.4.2.dll' -DownloadUrl 'https://github.com/orig/NOCustomMaps/releases/download/v1.4.2/NOCustomMaps_1.4.2.dll'
+    Assert-True ([bool]$mmFlag.HasVersionMismatch) 'meta 1.5.1 + 1.4.2 URL + 1.4.2 DLL -> HasVersionMismatch=true'
+    Assert-True (-not [bool]$mmFlag.IsCustomBuild) 'Mislabelled older DLL is NOT marked as IsCustomBuild'
+
+    $mmOk = Test-CustomBuildMismatch -MetaVersion '2.2.6' -DllMeta ([pscustomobject]@{
+        PluginName = 'NoWingmen'; PluginVersion = '2.2.5'; ProductVersion = '2.2.5'
+    }) -FileName 'NoWingmen_2.2.6.dll' -DownloadUrl 'https://github.com/orig/NoWingmen/releases/download/v2.2.6/NoWingmen_2.2.6.dll'
+    Assert-True (-not [bool]$mmOk.HasVersionMismatch) 'meta 2.2.6 + 2.2.6 URL + older DLL 2.2.5 -> NOT flagged'
+
+    # End-to-end through Get-InstalledMods + Get-ModPackPlan
+    $mmGame = Join-Path $tempRoot 'MismatchScanGame'
+    $mmModDir = Join-Path $mmGame 'BepInEx\plugins\MislabelledMod'
+    New-Item -ItemType Directory -Path $mmModDir -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $mmModDir 'MislabelledMod.dll') -Guid 'MislabelledMod' -PluginName 'MislabelledMod' -Version '1.4.2'
+    Write-Utf8NoBom -Path (Join-Path $mmModDir 'meta.json') -Content '{"id":"MislabelledMod","artifact":{"fileName":"MislabelledMod_1.4.2.dll","version":"1.5.1","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/MislabelledMod/releases/download/v1.4.2/MislabelledMod_1.4.2.dll","hash":"sha256:x","extends":null,"dependencies":[],"incompatibilities":[]}}'
+    $mmScan = Get-InstalledMods -GameDir $mmGame -Config (Get-DefaultConfig)
+    $mmRec = @($mmScan.NommMods | Where-Object { $_.Id -eq 'MislabelledMod' })[0]
+    Assert-True ([bool]$mmRec.HasVersionMismatch) 'Get-InstalledMods flags HasVersionMismatch on mislabelled older DLL'
+
+    $mmPack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'MislabelledMod'; displayName = 'MislabelledMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.6.0'; fileName = 'MislabelledMod_1.6.0.dll'
+                downloadUrl = 'https://github.com/orig/MislabelledMod/releases/download/v1.6.0/MislabelledMod_1.6.0.dll'
+            }
+        )
+        unmanagedMods = @()
+    }
+    $mmPlan = Get-ModPackPlan -Pack $mmPack -GameDir $mmGame -Config (Get-DefaultConfig) -DisableOthers $false
+    Assert-Equal 1 $mmPlan.versionChange.Count 'Plan queues versionChange for MislabelledMod'
+    Assert-Equal '1.4.2' $mmPlan.versionChange[0].installedDllVersion 'Preview includes installedDllVersion 1.4.2'
+    Assert-Equal '1.5.1' $mmPlan.versionChange[0].installedMetaVersion 'Preview includes installedMetaVersion 1.5.1'
+    Assert-Equal '1.6.0' $mmPlan.versionChange[0].targetVersion 'Preview includes pack targetVersion 1.6.0'
+
+    Write-Host '22. Mod Pack Import: protect custom builds (versionChange & exact-match disable)' -ForegroundColor Cyan
+    $cbGame = Join-Path $tempRoot 'CustomBuildProtectGame'
+    $cbZorDir = Join-Path $cbGame 'BepInEx\plugins\Zorduzd'
+    $cbExtraDir = Join-Path $cbGame 'BepInEx\plugins\ExtraCustom'
+    New-Item -ItemType Directory -Path $cbZorDir, $cbExtraDir -Force | Out-Null
+
+    $cbZorDll = Join-Path $cbZorDir 'zorduzd.dll'
+    $cbZorCfg = Join-Path $cbZorDir 'zorduzd.cfg'
+    New-SyntheticPluginDll -OutputPath $cbZorDll -Guid 'Zorduzd' -PluginName 'zorduzd-eran' -Version '0.4.3' -ProductVersion '0.4.3-eran+abc'
+    Write-Utf8NoBom -Path $cbZorCfg -Content 'custom_setting = 99'
+    Write-Utf8NoBom -Path (Join-Path $cbZorDir 'meta.json') -Content '{"id":"Zorduzd","artifact":{"fileName":"zorduzd.dll","version":"0.4.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/Zorduzd/releases/download/v0.4.0/zorduzd.dll","hash":"sha256:z040","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    $cbExtraDll = Join-Path $cbExtraDir 'ExtraCustom.dll'
+    New-SyntheticPluginDll -OutputPath $cbExtraDll -Guid 'ExtraCustom' -PluginName 'ExtraCustom' -Version '2.0.0' -ProductVersion '2.0.0-custom'
+    Write-Utf8NoBom -Path (Join-Path $cbExtraDir 'meta.json') -Content '{"id":"ExtraCustom","artifact":{"fileName":"ExtraCustom.dll","version":"1.0.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/ExtraCustom/releases/download/v1.0.0/ExtraCustom.dll","hash":"sha256:e100","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    $origZorDllBytes = [System.IO.File]::ReadAllBytes($cbZorDll)
+    $origZorCfgBytes = [System.IO.File]::ReadAllBytes($cbZorCfg)
+
+    $cbPack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'Zorduzd'; displayName = 'Zorduzd'; source = 'NOMM'; type = 'plugin'
+                version = '0.4.0'; fileName = 'zorduzd_0.4.0.zip'
+                downloadUrl = 'https://github.com/orig/Zorduzd/releases/download/v0.4.0/zorduzd_0.4.0.zip'
+            }
+        )
+        unmanagedMods = @()
+    }
+
+    # Plan must list custom builds separately (both versionChange and exact-match disable)
+    $cbPlan = Get-ModPackPlan -Pack $cbPack -GameDir $cbGame -Config (Get-DefaultConfig) -DisableOthers $true
+    Assert-Equal 0 $cbPlan.versionChange.Count 'Custom build Zorduzd is NOT in auto-applied versionChange'
+    Assert-Equal 0 $cbPlan.disable.Count 'Custom build ExtraCustom is NOT in auto-applied disable'
+    Assert-Equal 2 $cbPlan.customBuilds.Count 'Plan lists both custom builds separately in customBuilds'
+    $cbZorPlan = @($cbPlan.customBuilds | Where-Object { $_.id -eq 'Zorduzd' })[0]
+    $cbExtraPlan = @($cbPlan.customBuilds | Where-Object { $_.id -eq 'ExtraCustom' })[0]
+    Assert-Equal 'versionChange' $cbZorPlan.action 'Zorduzd custom build action is versionChange'
+    Assert-Equal 'keep' $cbZorPlan.defaultAction 'Zorduzd custom build defaults to keep'
+    Assert-Equal 'disable' $cbExtraPlan.action 'ExtraCustom custom build action is disable'
+
+    # Prepare official 0.4.0 zip payload containing zorduzd.dll (0.4.0) + zorduzd.cfg (official)
+    $cbStage = Join-Path $tempRoot 'zor040_stage'
+    New-Item -ItemType Directory -Path $cbStage -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $cbStage 'zorduzd.dll') -Guid 'Zorduzd' -PluginName 'Zorduzd' -Version '0.4.0'
+    Write-Utf8NoBom -Path (Join-Path $cbStage 'zorduzd.cfg') -Content 'custom_setting = 0'
+    $cbOfficialZip = Join-Path $tempRoot 'zorduzd_0.4.0.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($cbStage, $cbOfficialZip)
+
+    $cbResolver = {
+        param($packMod)
+        return [pscustomobject]@{ Path = $cbOfficialZip; FileName = 'zorduzd_0.4.0.zip'; Version = '0.4.0'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false }
+    }
+
+    # Apply WITHOUT confirmation -> custom DLL, cfg, and ExtraCustom must remain untouched & byte-identical
+    $cbApplyNoConfirm = Invoke-ModPackApply -Pack $cbPack -GameDir $cbGame -Config (Get-DefaultConfig) -DisableOthers $true -SkipProcessCheck -LocalAssetResolver $cbResolver
+    Assert-Equal 0 $cbApplyNoConfirm.versionChanged.Count 'Without confirmation, Zorduzd is NOT replaced'
+    Assert-Equal 0 $cbApplyNoConfirm.disabled.Count 'Without confirmation, ExtraCustom is NOT disabled'
+    Assert-Equal ([System.BitConverter]::ToString($origZorDllBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($cbZorDll))) 'Without confirmation, custom DLL is byte-identical'
+    Assert-Equal ([System.BitConverter]::ToString($origZorCfgBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($cbZorCfg))) 'Without confirmation, custom cfg is byte-identical'
+    Assert-True (Test-Path -LiteralPath $cbExtraDll -PathType Leaf) 'Without confirmation, ExtraCustom stays enabled'
+
+    # Apply WITH confirmation for Zorduzd and ExtraCustom -> backed up, then replaced / disabled
+    $cbApplyConfirmed = Invoke-ModPackApply -Pack $cbPack -GameDir $cbGame -Config (Get-DefaultConfig) -DisableOthers $true -SkipProcessCheck -LocalAssetResolver $cbResolver -ConfirmCustomBuildIds @('Zorduzd', 'ExtraCustom')
+    Assert-Equal 1 $cbApplyConfirmed.versionChanged.Count 'With confirmation, Zorduzd is replaced'
+    Assert-Equal 1 $cbApplyConfirmed.disabled.Count 'With confirmation, ExtraCustom is disabled'
+    $zorBackups = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'Zorduzd') -Directory -ErrorAction SilentlyContinue)
+    Assert-True ($zorBackups.Count -ge 1) 'Confirmed custom build was backed up before replacing'
+    $replacedZorMeta = Get-PluginDllMetadata -FolderPath $cbZorDir -ModId 'Zorduzd' -GameDir $cbGame
+    Assert-Equal '0.4.0' $replacedZorMeta.PluginVersion 'Confirmed Zorduzd replaced with official 0.4.0 DLL'
+    Assert-True (Test-Path -LiteralPath (Join-Path $cbGame 'BepInEx\disabledPlugins\ExtraCustom\ExtraCustom.dll') -PathType Leaf) 'Confirmed ExtraCustom moved to disabledPlugins'
+
+    Write-Host '23. Preserve user data (maps\, *.nomapz, *.cfg, .cfg.new, backup exclusion & auto-restore)' -ForegroundColor Cyan
+    $udDir = Join-Path $tempRoot 'UserDataMod'
+    $udMapsDir = Join-Path $udDir 'maps'
+    New-Item -ItemType Directory -Path $udMapsDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $udDir 'Mod.dll') -Content 'dll-v1'
+    Write-Utf8NoBom -Path (Join-Path $udDir 'meta.json') -Content '{"id":"UserDataMod","artifact":{"version":"1.0.0"}}'
+    Write-Utf8NoBom -Path (Join-Path $udDir 'user.cfg') -Content 'edited_by_user = true'
+    Write-Utf8NoBom -Path (Join-Path $udMapsDir 'test.nomapz') -Content 'huge-map-data'
+    Write-Utf8NoBom -Path (Join-Path $udDir 'root_map.nomapz') -Content 'root-map-data'
+
+    # 1) Backup must NOT copy maps\ or *.nomapz into backup folder
+    $udBackup = Backup-ModFolder -ModId 'UserDataMod' -FolderPath $udDir -MaxBackups 3
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $udBackup 'maps'))) 'Backup-ModFolder excludes maps\ directory'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $udBackup 'root_map.nomapz'))) 'Backup-ModFolder excludes *.nomapz files'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udBackup 'Mod.dll') -PathType Leaf) 'Backup-ModFolder still backs up Mod.dll'
+
+    # 2) Version change with a zip containing a different user.cfg
+    $udV2Stage = Join-Path $tempRoot 'ud_v2_stage'
+    New-Item -ItemType Directory -Path $udV2Stage -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $udV2Stage 'Mod.dll') -Content 'dll-v2'
+    Write-Utf8NoBom -Path (Join-Path $udV2Stage 'user.cfg') -Content 'default_from_v2 = false'
+    $udV2Zip = Join-Path $tempRoot 'UserDataMod_2.0.0.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($udV2Stage, $udV2Zip)
+
+    $udNotices = New-Object System.Collections.Generic.List[string]
+    Install-ModAsset -AssetPath $udV2Zip -AssetFileName 'UserDataMod_2.0.0.zip' -TargetFolder $udDir -ModId 'UserDataMod' -Notices $udNotices | Out-Null
+    Assert-Equal 'dll-v2' ([System.IO.File]::ReadAllText((Join-Path $udDir 'Mod.dll'))) 'Version change updated Mod.dll to v2'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udMapsDir 'test.nomapz') -PathType Leaf) 'maps\test.nomapz survived version change'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udDir 'root_map.nomapz') -PathType Leaf) 'root_map.nomapz survived version change'
+    Assert-Equal 'edited_by_user = true' ([System.IO.File]::ReadAllText((Join-Path $udDir 'user.cfg'))) 'Edited user.cfg survived version change unchanged'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udDir 'user.cfg.new') -PathType Leaf) 'New differing cfg saved beside old one as user.cfg.new'
+    Assert-Equal 'default_from_v2 = false' ([System.IO.File]::ReadAllText((Join-Path $udDir 'user.cfg.new'))) 'user.cfg.new contains the new package cfg'
+    Assert-True ($udNotices.Count -ge 1 -and ($udNotices[0] -match 'user\.cfg\.new')) 'User is notified about user.cfg.new'
+
+    # 3) Rollback restores v1 DLL while preserving maps\test.nomapz and edited user.cfg
+    Write-Utf8NoBom -Path (Join-Path $udDir 'user.cfg') -Content 'edited_even_later = 42'
+    Restore-ModBackup -ModId 'UserDataMod' -BackupPath $udBackup -TargetFolder $udDir
+    Assert-Equal 'dll-v1' ([System.IO.File]::ReadAllText((Join-Path $udDir 'Mod.dll'))) 'Rollback restored Mod.dll v1'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udMapsDir 'test.nomapz') -PathType Leaf) 'maps\test.nomapz survived rollback'
+    Assert-Equal 'edited_even_later = 42' ([System.IO.File]::ReadAllText((Join-Path $udDir 'user.cfg'))) 'Edited user.cfg survived rollback'
+
+    # 4) Failed install after clearing automatically restores previous version
+    $udFailBackup = Backup-ModFolder -ModId 'UserDataMod' -FolderPath $udDir -MaxBackups 3
+    $badZipPath = Join-Path $tempRoot 'corrupt_v3.zip'
+    # Create a zip with an entry that is valid header-wise, or test Install-ModAsset with BackupPath when extraction fails
+    # We'll create a zip whose entry name collides with an existing read-only directory to force ExtractToFile failure after Clear-ModPayload
+    $udBadStage = Join-Path $tempRoot 'ud_bad_stage'
+    New-Item -ItemType Directory -Path $udBadStage -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $udBadStage 'maps') -Content 'cannot-extract-file-over-maps-dir'
+    $udFailZip = Join-Path $tempRoot 'UserDataMod_3.0.0.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($udBadStage, $udFailZip)
+
+    $installThrew = $false
+    try {
+        Install-ModAsset -AssetPath $udFailZip -AssetFileName 'UserDataMod_3.0.0.zip' -TargetFolder $udDir -ModId 'UserDataMod' -BackupPath $udFailBackup | Out-Null
+    } catch {
+        $installThrew = $true
+    }
+    Assert-True $installThrew 'Corrupt/failing install throws an error'
+    Assert-Equal 'dll-v1' ([System.IO.File]::ReadAllText((Join-Path $udDir 'Mod.dll'))) 'Failed install after clearing automatically restored previous Mod.dll v1'
+    Assert-True (Test-Path -LiteralPath (Join-Path $udMapsDir 'test.nomapz') -PathType Leaf) 'maps\test.nomapz survived failed install'
+    Assert-Equal 'edited_even_later = 42' ([System.IO.File]::ReadAllText((Join-Path $udDir 'user.cfg'))) 'Edited user.cfg survived failed install'
+
+    Write-Host '24. Opt-in Mod Pack ZIP export/import (schemaVersion 2, SHA-256, traversal & exclusion guards)' -ForegroundColor Cyan
+    $zSrcGame = Join-Path $tempRoot 'ZipPackSrcGame'
+    $zLocalDir = Join-Path $zSrcGame 'BepInEx\plugins\MyLocalTool'
+    $zLocalObj = Join-Path $zLocalDir 'obj'
+    $zLocalLogs = Join-Path $zLocalDir 'logs'
+    $zLocalMaps = Join-Path $zLocalDir 'maps'
+    $zBpDir = Join-Path $zSrcGame 'BepInEx\plugins\com.nikkorap.blueprinter'
+    $zAddonsDir = Join-Path $zBpDir 'addons'
+    New-Item -ItemType Directory -Path $zLocalDir, $zLocalObj, $zLocalLogs, $zLocalMaps, $zAddonsDir -Force | Out-Null
+
+    Write-Utf8NoBom -Path (Join-Path $zLocalDir 'MyLocalTool.dll') -Content 'local-tool-binary-payload'
+    Write-Utf8NoBom -Path (Join-Path $zLocalDir 'MyLocalTool.dll.bak') -Content 'should-be-excluded-bak'
+    Write-Utf8NoBom -Path (Join-Path $zLocalObj 'temp.obj') -Content 'should-be-excluded-obj'
+    Write-Utf8NoBom -Path (Join-Path $zLocalLogs 'debug.log') -Content 'should-be-excluded-log'
+    Write-Utf8NoBom -Path (Join-Path $zLocalDir 'secrets.json') -Content '{"githubToken":"ghp_SECRET"}'
+    Write-Utf8NoBom -Path (Join-Path $zLocalMaps 'BigMap.nomapz') -Content 'map-binary-content-123'
+    Write-Utf8NoBom -Path (Join-Path $zSrcGame 'BepInEx\plugins\LooseHelper.dll') -Content 'loose-dll-bytes'
+    Write-Utf8NoBom -Path (Join-Path $zAddonsDir 'LooseJet.nobp') -Content 'loose-nobp-bytes'
+
+    # Also ensure secrets.json exists in $script:SecretsPath
+    Write-Utf8NoBom -Path $script:SecretsPath -Content '{"githubToken":"ghp_TOPSECRET"}'
+
+    $zSrcCfg = Get-DefaultConfig
+    $bundleOpts = Get-BundleableModOptions -GameDir $zSrcGame -Config $zSrcCfg
+    Assert-True ($bundleOpts.Count -ge 3) 'Get-BundleableModOptions lists local folder + loose .dll + loose .nobp with sizes'
+
+    $outZip = Join-Path $tempRoot 'shared_modpack.zip'
+    $zExpMeta = Export-ModPackZip -GameDir $zSrcGame -Config $zSrcCfg -DestinationZip $outZip -IncludeModIds @('MyLocalTool', 'LooseHelper.dll', 'LooseJet.nobp')
+    Assert-Equal 2 $zExpMeta.schemaVersion 'Export-ModPackZip writes schemaVersion=2'
+    Assert-True (Test-Path -LiteralPath $outZip -PathType Leaf) 'Export-ModPackZip created .zip file'
+
+    # Inspect zip entries: must include modpack.json and local-mods/, must exclude .bak, obj/, logs/, secrets.json, .nomapz
+    $zInspect = [System.IO.Compression.ZipFile]::OpenRead($outZip)
+    try {
+        $zEntryNames = @($zInspect.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+    } finally {
+        $zInspect.Dispose()
+    }
+    Assert-True ($zEntryNames -contains 'modpack.json') 'Zip contains modpack.json'
+    Assert-True (@($zEntryNames | Where-Object { $_ -like 'local-mods/MyLocalTool/MyLocalTool.dll' }).Count -eq 1) 'Zip bundles local folder DLL'
+    Assert-True (@($zEntryNames | Where-Object { $_ -like 'local-mods/LooseHelper.dll/LooseHelper.dll' }).Count -eq 1) 'Zip bundles loose .dll'
+    Assert-True (@($zEntryNames | Where-Object { $_ -like 'local-mods/LooseJet.nobp/LooseJet.nobp' }).Count -eq 1) 'Zip bundles loose .nobp'
+    Assert-True (@($zEntryNames | Where-Object { $_ -match 'secrets\.json' }).Count -eq 0) 'secrets.json is NEVER in the zip'
+    Assert-True (@($zEntryNames | Where-Object { $_ -match '\.bak' }).Count -eq 0) '*.bak* files are excluded from the zip'
+    Assert-True (@($zEntryNames | Where-Object { $_ -match '(^|/)obj/' }).Count -eq 0) 'obj\ folders are excluded from the zip'
+    Assert-True (@($zEntryNames | Where-Object { $_ -match '\.log$|(^|/)logs/' }).Count -eq 0) 'logs are excluded from the zip'
+    Assert-True (@($zEntryNames | Where-Object { $_ -match '\.nomapz$' }).Count -eq 0) '.nomapz files are excluded from the zip by default'
+    Assert-Equal 1 @($zExpMeta.mapFiles).Count 'Excluded .nomapz is listed in mapFiles'
+    Assert-Equal 'BigMap.nomapz' $zExpMeta.mapFiles[0].name 'mapFiles records map name'
+    Assert-True ([string]$zExpMeta.mapFiles[0].sha256 -match '^[0-9a-fA-F]{64}$') 'mapFiles records map SHA-256 hash'
+
+    # Import round-trip into a fresh game folder
+    $zDstGame = Join-Path $tempRoot 'ZipPackDstGame'
+    New-Item -ItemType Directory -Path (Join-Path $zDstGame 'BepInEx\plugins\com.nikkorap.blueprinter\addons') -Force | Out-Null
+    # Pre-existing local mod to verify backup-before-replace
+    $zDstExisting = Join-Path $zDstGame 'BepInEx\plugins\MyLocalTool'
+    New-Item -ItemType Directory -Path $zDstExisting -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $zDstExisting 'MyLocalTool.dll') -Content 'old-local-tool'
+
+    $zRead = Read-ModPackZip -ZipPath $outZip
+    Assert-Equal 2 $zRead.Pack.schemaVersion 'Read-ModPackZip reads schemaVersion 2'
+    $zPlan = Get-ModPackPlan -Pack $zRead.Pack -GameDir $zDstGame -Config (Get-DefaultConfig) -DisableOthers $false
+    Assert-Equal 3 @($zPlan.bundledMods).Count 'Plan lists 3 bundled mods for explicit approval'
+
+    # Apply WITHOUT approving bundled mods -> nothing replaced or added
+    $zApplyNone = Invoke-ModPackApply -Pack $zRead.Pack -GameDir $zDstGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -PackZipPath $outZip
+    Assert-Equal 'old-local-tool' ([System.IO.File]::ReadAllText((Join-Path $zDstExisting 'MyLocalTool.dll'))) 'Unapproved bundled mod does NOT overwrite existing file'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $zDstGame 'BepInEx\plugins\LooseHelper.dll'))) 'Unapproved loose .dll is NOT installed'
+
+    # Apply WITH explicit approval -> identical files installed + existing backed up
+    $zApplyOk = Invoke-ModPackApply -Pack $zRead.Pack -GameDir $zDstGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -PackZipPath $outZip -ApprovedBundledIds @('MyLocalTool', 'LooseHelper.dll', 'LooseJet.nobp')
+    Assert-Equal 0 $zApplyOk.errors.Count 'Approved bundled mod import completes with 0 errors'
+    Assert-Equal 'local-tool-binary-payload' ([System.IO.File]::ReadAllText((Join-Path $zDstExisting 'MyLocalTool.dll'))) 'Round-trip local folder DLL is byte-identical'
+    Assert-Equal 'loose-dll-bytes' ([System.IO.File]::ReadAllText((Join-Path $zDstGame 'BepInEx\plugins\LooseHelper.dll'))) 'Round-trip loose .dll is byte-identical'
+    Assert-Equal 'loose-nobp-bytes' ([System.IO.File]::ReadAllText((Join-Path $zDstGame 'BepInEx\plugins\com.nikkorap.blueprinter\addons\LooseJet.nobp'))) 'Round-trip loose .nobp lands in addons\'
+    $zLocalBackups = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'MyLocalTool') -Directory -ErrorAction SilentlyContinue)
+    Assert-True ($zLocalBackups.Count -ge 1) 'Replaced local mod was backed up before installing bundled version'
+
+    # Tampered hash rejection
+    $tamperedZip = Join-Path $tempRoot 'tampered_hash.zip'
+    Copy-Item -LiteralPath $outZip -Destination $tamperedZip -Force
+    $tZip = [System.IO.Compression.ZipFile]::Open($tamperedZip, [System.IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $eTarget = $tZip.GetEntry('local-mods/LooseHelper.dll/LooseHelper.dll')
+        if ($null -ne $eTarget) { $eTarget.Delete() }
+        $eNew = $tZip.CreateEntry('local-mods/LooseHelper.dll/LooseHelper.dll')
+        $sw = New-Object System.IO.StreamWriter($eNew.Open())
+        $sw.Write('TAMPERED-BYTES')
+        $sw.Dispose()
+    } finally {
+        $tZip.Dispose()
+    }
+    $tamperRejected = $false
+    try {
+        Read-ModPackZip -ZipPath $tamperedZip | Out-Null
+    } catch {
+        $tamperRejected = ($_.Exception.Message -match 'hash|SHA-256|mismatch|corrupt')
+    }
+    Assert-True $tamperRejected 'Zip with changed file hash is rejected'
+
+    # Path traversal (../) rejection
+    $travZip = Join-Path $tempRoot 'traversal.zip'
+    $travStage = Join-Path $tempRoot 'trav_stage'
+    New-Item -ItemType Directory -Path $travStage -Force | Out-Null
+    $travPackJson = '{"schemaVersion":2,"mods":[],"unmanagedMods":[],"bundledMods":[{"id":"EvilMod","displayName":"EvilMod","type":"plugin","kind":"folder","files":[{"path":"../evil.dll","size":4,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}]}]}'
+    Write-Utf8NoBom -Path (Join-Path $travStage 'modpack.json') -Content $travPackJson
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($travStage, $travZip)
+    $travRejected = $false
+    try {
+        Read-ModPackZip -ZipPath $travZip | Out-Null
+    } catch {
+        $travRejected = ($_.Exception.Message -match 'path|outside|traversal|invalid')
+    }
+    Assert-True $travRejected 'Zip with ../ path traversal is rejected'
+
+    Write-Host '25. Mod Pack logging, ToolVersion bump & .nommpack guard' -ForegroundColor Cyan
+    Assert-True ((Compare-ModVersion -VersionA $script:ToolVersion -VersionB '1.0.0') -gt 0) 'ToolVersion raised above 1.0.0'
+    Assert-Equal $script:ToolVersion $exportedPack.toolVersion 'JSON pack writes current ToolVersion'
+    Assert-Equal $script:ToolVersion $zExpMeta.toolVersion 'ZIP pack writes current ToolVersion'
+
+    $nommPackErr = ''
+    try {
+        Assert-SupportedModPackFileName -FileName 'friends_mods.nommpack'
+    } catch {
+        $nommPackErr = $_.Exception.Message
+    }
+    Assert-True ($nommPackErr -match 'NOMM pack' -and $nommPackErr -match 'not supported') 'Choosing .nommpack reports NOMM pack not supported message'
+
+    # Mod pack export and import logging in local\logs (never logging secrets)
+    Write-ModPackLog -Action 'export' -PackName 'test-pack.json' -Entries @(
+        [ordered]@{ id = 'TestMod'; oldVersion = '1.0.0'; newVersion = '1.0.0'; result = 'exported' }
+    )
+    Write-ModPackLog -Action 'import' -PackName 'test-pack.json' -Entries @(
+        [ordered]@{ id = 'TestMod'; oldVersion = '1.0.0'; newVersion = '1.1.0'; result = 'versionChanged' }
+    )
+    $mpLogPath = Join-Path $script:LogsDir 'modpack.log'
+    Assert-True (Test-Path -LiteralPath $mpLogPath -PathType Leaf) 'Mod pack log written in local\logs\modpack.log'
+    $mpLogText = [System.IO.File]::ReadAllText($mpLogPath)
+    Assert-True ($mpLogText -match 'test-pack\.json' -and $mpLogText -match 'TestMod' -and $mpLogText -match '1\.0\.0' -and $mpLogText -match '1\.1\.0' -and $mpLogText -match 'versionChanged') 'Mod pack log records pack name, old version, new version, and result'
+    Assert-True ($mpLogText -notmatch 'ghp_TOPSECRET') 'Mod pack log never contains secrets'
+
+    Write-Host '26. Gap 1: Uninstall preserves maps\ and *.nomapz outside backups (and aborts on failed move)' -ForegroundColor Cyan
+    $uMapGame = Join-Path $tempRoot 'UninstallMapsGame'
+    $uMapModDir = Join-Path $uMapGame 'BepInEx\plugins\MapMod'
+    New-Item -ItemType Directory -Path (Join-Path $uMapModDir 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $uMapModDir 'MapMod.dll') -Content 'map-mod-dll'
+    Write-Utf8NoBom -Path (Join-Path $uMapModDir 'meta.json') -Content '{"id":"MapMod","artifact":{"version":"1.0.0"}}'
+    $mapABytes = [byte[]](1, 2, 3, 4, 5, 6, 7, 8)
+    $mapBBytes = [byte[]](9, 10, 11, 12, 13, 14)
+    [System.IO.File]::WriteAllBytes((Join-Path $uMapModDir 'maps\a.nomapz'), $mapABytes)
+    [System.IO.File]::WriteAllBytes((Join-Path $uMapModDir 'b.nomapz'), $mapBBytes)
+
+    $uMapModObj = [pscustomobject]@{ Id = 'MapMod'; FolderPath = $uMapModDir; Source = 'NOMM'; RepoKey = $null }
+    $uMapRes = Remove-InstalledMod -Mod $uMapModObj -GameDir $uMapGame -Config (Get-DefaultConfig) -SkipProcessCheck
+    Assert-True (-not (Test-Path -LiteralPath $uMapModDir)) 'Uninstalled MapMod folder removed'
+    $keptPath = [string](Get-ObjectProperty -Object $uMapRes -Name 'KeptMapsPath' -Default '')
+    Assert-True (-not [string]::IsNullOrWhiteSpace($keptPath) -and (Test-Path -LiteralPath $keptPath -PathType Container)) 'Uninstall returns KeptMapsPath outside local\backups'
+    Assert-True ($keptPath -notlike "$($script:BackupsDir)*") 'KeptMapsPath is outside local\backups so backup pruning never deletes maps'
+    Assert-True (Test-Path -LiteralPath (Join-Path $keptPath 'maps\a.nomapz') -PathType Leaf) 'maps\a.nomapz preserved in kept-maps folder'
+    Assert-True (Test-Path -LiteralPath (Join-Path $keptPath 'b.nomapz') -PathType Leaf) 'root b.nomapz preserved in kept-maps folder'
+    Assert-Equal ([System.BitConverter]::ToString($mapABytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $keptPath 'maps\a.nomapz')))) 'maps\a.nomapz is byte-identical'
+    Assert-Equal ([System.BitConverter]::ToString($mapBBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $keptPath 'b.nomapz')))) 'root b.nomapz is byte-identical'
+
+    # Failed move -> mod must remain completely unchanged
+    $uFailDir = Join-Path $uMapGame 'BepInEx\plugins\LockedMapMod'
+    New-Item -ItemType Directory -Path (Join-Path $uFailDir 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $uFailDir 'LockedMapMod.dll') -Content 'locked-mod-dll'
+    $lockedMapPath = Join-Path $uFailDir 'maps\locked.nomapz'
+    Write-Utf8NoBom -Path $lockedMapPath -Content 'locked-map-bytes'
+    $lockHandle = [System.IO.File]::Open($lockedMapPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $uFailThrew = $false
+    try {
+        $uFailObj = [pscustomobject]@{ Id = 'LockedMapMod'; FolderPath = $uFailDir; Source = 'NOMM'; RepoKey = $null }
+        Remove-InstalledMod -Mod $uFailObj -GameDir $uMapGame -Config (Get-DefaultConfig) -SkipProcessCheck | Out-Null
+    } catch {
+        $uFailThrew = $true
+    } finally {
+        $lockHandle.Dispose()
+    }
+    Assert-True $uFailThrew 'Uninstall aborts with error when moving maps fails'
+    Assert-True (Test-Path -LiteralPath (Join-Path $uFailDir 'LockedMapMod.dll') -PathType Leaf) 'On failed map move, mod DLL is still intact'
+    Assert-Equal 'locked-map-bytes' ([System.IO.File]::ReadAllText($lockedMapPath)) 'On failed map move, map file is still intact'
+
+    Write-Host '27. Gap 2: Export mislabelled mod (HasVersionMismatch) uses DLL version and checks link' -ForegroundColor Cyan
+    $g2Game = Join-Path $tempRoot 'Gap2ExportGame'
+    $g2ModA = Join-Path $g2Game 'BepInEx\plugins\MislabelledMatchingLink'
+    $g2ModB = Join-Path $g2Game 'BepInEx\plugins\MislabelledWrongLink'
+    New-Item -ItemType Directory -Path $g2ModA, $g2ModB -Force | Out-Null
+
+    # Case A: meta 1.5.1, link 1.4.2, DLL 1.4.2 -> exports version 1.4.2 with 1.4.2 link and hasVersionMismatch=true
+    New-SyntheticPluginDll -OutputPath (Join-Path $g2ModA 'ModA.dll') -Guid 'MislabelledMatchingLink' -PluginName 'ModA' -Version '1.4.2'
+    Write-Utf8NoBom -Path (Join-Path $g2ModA 'meta.json') -Content '{"id":"MislabelledMatchingLink","artifact":{"fileName":"ModA_1.4.2.dll","version":"1.5.1","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/ModA/releases/download/v1.4.2/ModA_1.4.2.dll","hash":"sha256:a","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    # Case B: meta 1.5.1, fileName 1.4.2, link tag 1.5.1, DLL 1.4.2 -> exports version 1.4.2, blank link, sourceStatus=unverified
+    New-SyntheticPluginDll -OutputPath (Join-Path $g2ModB 'ModB.dll') -Guid 'MislabelledWrongLink' -PluginName 'ModB' -Version '1.4.2'
+    Write-Utf8NoBom -Path (Join-Path $g2ModB 'meta.json') -Content '{"id":"MislabelledWrongLink","artifact":{"fileName":"ModB_1.4.2.dll","version":"1.5.1","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/ModB/releases/download/v1.5.1/ModB_1.4.2.dll","hash":"sha256:b","extends":null,"dependencies":[],"incompatibilities":[]}}'
+
+    $g2Pack = Export-ModPack -GameDir $g2Game -Config (Get-DefaultConfig)
+    $g2A = @($g2Pack.mods | Where-Object { $_.id -eq 'MislabelledMatchingLink' })[0]
+    $g2B = @($g2Pack.mods | Where-Object { $_.id -eq 'MislabelledWrongLink' })[0]
+
+    Assert-Equal '1.4.2' $g2A.version 'Mislabelled mod with 1.4.2 link exports DLL version 1.4.2'
+    Assert-Equal 'https://github.com/orig/ModA/releases/download/v1.4.2/ModA_1.4.2.dll' $g2A.downloadUrl 'Mislabelled mod keeps 1.4.2 link when link matches DLL'
+    Assert-True ([bool](Get-ObjectProperty -Object $g2A -Name 'hasVersionMismatch' -Default $false)) 'Mislabelled mod exports hasVersionMismatch=true for export warning'
+
+    Assert-Equal '1.4.2' $g2B.version 'Mislabelled mod with 1.5.1 link exports DLL version 1.4.2'
+    Assert-Equal '' $g2B.downloadUrl 'Mislabelled mod with 1.5.1 link blanks downloadUrl'
+    Assert-Equal '' $g2B.fileName 'Mislabelled mod with 1.5.1 link blanks fileName'
+    Assert-Equal 'unverified' $g2B.sourceStatus 'Mislabelled mod with 1.5.1 link sets sourceStatus=unverified'
+
+    Write-Host '28. Gap 3: Custom build never falls back to catalog or GitHub latest when link fails' -ForegroundColor Cyan
+    $g3Game = Join-Path $tempRoot 'Gap3CustomFallbackGame'
+    New-Item -ItemType Directory -Path (Join-Path $g3Game 'BepInEx\plugins') -Force | Out-Null
+    $g3GoodDll = Join-Path $tempRoot 'g3_good.dll'
+    $g3CatDll = Join-Path $tempRoot 'g3_cat_142.dll'
+    New-SyntheticPluginDll -OutputPath $g3GoodDll -Guid 'OtherGoodMod' -PluginName 'OtherGoodMod' -Version '1.0.0'
+    New-SyntheticPluginDll -OutputPath $g3CatDll -Guid 'CustomFailMod' -PluginName 'CustomFailMod' -Version '1.4.2'
+
+    $g3Pack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'CustomFailMod'; displayName = 'CustomFailMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.5.1'; isCustomBuild = $true; sourceStatus = 'verified'
+                fileName = 'CustomFailMod_1.5.1.dll'
+                downloadUrl = 'https://github.com/fork/CustomFailMod/releases/download/v1.5.1/CustomFailMod_1.5.1.dll'
+                repo = 'fork/CustomFailMod'
+            },
+            [pscustomobject]@{
+                id = 'OtherGoodMod'; displayName = 'OtherGoodMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.0.0'; isCustomBuild = $false; sourceStatus = 'verified'
+                fileName = 'OtherGoodMod_1.0.0.dll'
+                downloadUrl = 'https://github.com/orig/OtherGoodMod/releases/download/v1.0.0/OtherGoodMod_1.0.0.dll'
+                repo = 'orig/OtherGoodMod'
+            }
+        )
+        unmanagedMods = @()
+    }
+
+    $origDownloadFn = (Get-Item Function:\Invoke-DownloadFile).ScriptBlock
+    $origNomnomFn = (Get-Item Function:\Get-NomnomIndex).ScriptBlock
+    try {
+        $script:g3GoodDllRef = $g3GoodDll
+        $script:g3CatDllRef = $g3CatDll
+        function Invoke-DownloadFile {
+            param([string]$Url, [string]$DestinationPath)
+            if ($Url -like '*CustomFailMod_1.5.1*') { throw 'HTTP 404 Not Found' }
+            if ($Url -like '*CustomFailMod_1.4.2*') { Copy-Item -LiteralPath $script:g3CatDllRef -Destination $DestinationPath -Force; return }
+            if ($Url -like '*OtherGoodMod_1.0.0*') { Copy-Item -LiteralPath $script:g3GoodDllRef -Destination $DestinationPath -Force; return }
+            throw "Unexpected URL: $Url"
+        }
+        function Get-NomnomIndex {
+            param($Config, $State, [switch]$Quiet)
+            return (Build-NomnomIndex -ManifestArray @(
+                [pscustomobject]@{
+                    id = 'CustomFailMod'; displayName = 'CustomFailMod'; githubOwner = 'orig'; githubRepoName = 'CustomFailMod'
+                    artifacts = @(
+                        [pscustomobject]@{ fileName = 'CustomFailMod_1.4.2.dll'; version = '1.4.2'; category = 'release'; type = 'plugin'; gameVersion = '0.35.0'; downloadUrl = 'https://github.com/orig/CustomFailMod/releases/download/v1.4.2/CustomFailMod_1.4.2.dll' }
+                    )
+                }
+            ))
+        }
+
+        $g3State = [pscustomobject]@{ etags = [pscustomobject]@{} }
+        $g3Res = Invoke-ModPackApply -Pack $g3Pack -GameDir $g3Game -Config (Get-DefaultConfig) -State $g3State -DisableOthers $false -SkipProcessCheck
+        Assert-Equal 1 $g3Res.errors.Count 'Failed custom build link produces 1 error (no catalog fallback)'
+        Assert-True ($g3Res.errors[0].error -match 'friend') 'Error tells user to get this from your friend'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $g3Game 'BepInEx\plugins\CustomFailMod'))) 'Catalog 1.4.2 was NOT installed for failed custom build'
+        Assert-Equal 1 $g3Res.installed.Count 'Other mod still installs cleanly'
+        Assert-Equal 'OtherGoodMod' $g3Res.installed[0].id 'OtherGoodMod installed despite custom build failure'
+    } finally {
+        Set-Item Function:\Invoke-DownloadFile -Value $origDownloadFn
+        Set-Item Function:\Get-NomnomIndex -Value $origNomnomFn
+    }
+
+    Write-Host '29. Gap 4: Import protects existing folder without meta.json (requires confirmCustomBuild + backup)' -ForegroundColor Cyan
+    $g4Game = Join-Path $tempRoot 'Gap4ExistingFolderGame'
+    $g4Folder = Join-Path $g4Game 'BepInEx\plugins\HandInstalledMod'
+    New-Item -ItemType Directory -Path $g4Folder -Force | Out-Null
+    $g4OrigDll = Join-Path $g4Folder 'HandInstalledMod.dll'
+    $g4OrigExtra = Join-Path $g4Folder 'notes.txt'
+    New-SyntheticPluginDll -OutputPath $g4OrigDll -Guid 'HandInstalledMod' -PluginName 'HandInstalledMod' -Version '0.9.0'
+    Write-Utf8NoBom -Path $g4OrigExtra -Content 'hand-installed-keep-me'
+    $g4OrigDllBytes = [System.IO.File]::ReadAllBytes($g4OrigDll)
+    $g4OrigExtraBytes = [System.IO.File]::ReadAllBytes($g4OrigExtra)
+
+    $g4NewDll = Join-Path $tempRoot 'g4_new_100.dll'
+    New-SyntheticPluginDll -OutputPath $g4NewDll -Guid 'HandInstalledMod' -PluginName 'HandInstalledMod' -Version '1.0.0'
+
+    $g4Pack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'HandInstalledMod'; displayName = 'HandInstalledMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.0.0'; fileName = 'HandInstalledMod.dll'
+                downloadUrl = 'https://github.com/orig/HandInstalledMod/releases/download/v1.0.0/HandInstalledMod.dll'
+            }
+        )
+        unmanagedMods = @()
+    }
+    $g4Resolver = {
+        param($packMod)
+        return [pscustomobject]@{ Path = $g4NewDll; FileName = 'HandInstalledMod.dll'; Version = '1.0.0'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false }
+    }
+
+    $g4Plan = Get-ModPackPlan -Pack $g4Pack -GameDir $g4Game -Config (Get-DefaultConfig) -DisableOthers $false
+    Assert-Equal 0 $g4Plan.install.Count 'Existing folder without meta.json is NOT listed as plain install'
+    Assert-Equal 1 $g4Plan.customBuilds.Count 'Existing folder without meta.json is listed in customBuilds'
+    Assert-Equal 'keep' $g4Plan.customBuilds[0].defaultAction 'Existing folder without meta.json defaults to keep'
+
+    # Apply without confirmation -> every file byte-identical
+    $g4ApplyNoConfirm = Invoke-ModPackApply -Pack $g4Pack -GameDir $g4Game -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $g4Resolver
+    Assert-Equal 0 $g4ApplyNoConfirm.installed.Count 'Without confirmation, existing folder without meta.json is NOT overwritten'
+    Assert-Equal ([System.BitConverter]::ToString($g4OrigDllBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($g4OrigDll))) 'Without confirmation, DLL is byte-identical'
+    Assert-Equal ([System.BitConverter]::ToString($g4OrigExtraBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($g4OrigExtra))) 'Without confirmation, extra file is byte-identical'
+
+    # Apply WITH confirmation -> backup exists first, then replaced
+    $g4ApplyConfirm = Invoke-ModPackApply -Pack $g4Pack -GameDir $g4Game -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $g4Resolver -ConfirmCustomBuildIds @('HandInstalledMod')
+    Assert-Equal 0 $g4ApplyConfirm.errors.Count 'With confirmation, existing folder replaced with 0 errors'
+    $g4Backups = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'HandInstalledMod') -Directory -ErrorAction SilentlyContinue)
+    Assert-True ($g4Backups.Count -ge 1) 'With confirmation, backup was created before replacing'
+    Assert-True (Test-Path -LiteralPath (Join-Path $g4Backups[0].FullName 'notes.txt') -PathType Leaf) 'Backup contains original folder files'
+    $g4AfterMeta = Get-PluginDllMetadata -FolderPath $g4Folder -ModId 'HandInstalledMod' -GameDir $g4Game
+    Assert-Equal '1.0.0' $g4AfterMeta.PluginVersion 'Confirmed folder replaced with pack version 1.0.0'
+
+    Write-Host '30. Gap 5: Locked file during clear restores all other files (pack import & normal update)' -ForegroundColor Cyan
+    # Helper zip for v2
+    $g5V2Stage = Join-Path $tempRoot 'g5_v2_stage'
+    New-Item -ItemType Directory -Path $g5V2Stage -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $g5V2Stage 'LockMod.dll') -Guid 'LockMod' -PluginName 'LockMod' -Version '2.0.0'
+    Write-Utf8NoBom -Path (Join-Path $g5V2Stage 'a_first.txt') -Content 'v2-a'
+    Write-Utf8NoBom -Path (Join-Path $g5V2Stage 'z_locked.txt') -Content 'v2-z'
+    $g5V2Zip = Join-Path $tempRoot 'LockMod_2.0.0.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($g5V2Stage, $g5V2Zip)
+
+    # Case A: Normal update (Backup-ModFolder + Install-ModAsset -BackupPath) with z_locked.txt held open
+    $g5NormDir = Join-Path $tempRoot 'Gap5NormalUpdateMod'
+    New-Item -ItemType Directory -Path $g5NormDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $g5NormDir 'a_first.txt') -Content 'v1-a-keep'
+    Write-Utf8NoBom -Path (Join-Path $g5NormDir 'b_second.bin') -Content 'v1-b-keep'
+    Write-Utf8NoBom -Path (Join-Path $g5NormDir 'z_locked.txt') -Content 'v1-z-locked'
+    $g5NormBak = Backup-ModFolder -ModId 'Gap5Normal' -FolderPath $g5NormDir -MaxBackups 3
+    $g5NormLock = [System.IO.File]::Open((Join-Path $g5NormDir 'z_locked.txt'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $g5NormErr = ''
+    try {
+        Install-ModAsset -AssetPath $g5V2Zip -AssetFileName 'LockMod_2.0.0.zip' -TargetFolder $g5NormDir -ModId 'Gap5Normal' -BackupPath $g5NormBak | Out-Null
+    } catch {
+        $g5NormErr = $_.Exception.Message
+    } finally {
+        $g5NormLock.Dispose()
+    }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($g5NormErr)) 'Normal update fails when a file is locked during clear'
+    Assert-True ($g5NormErr -match 'z_locked\.txt') 'Normal update error reports the locked file it could not restore'
+    Assert-Equal 'v1-a-keep' ([System.IO.File]::ReadAllText((Join-Path $g5NormDir 'a_first.txt'))) 'Normal update restored a_first.txt byte-identical after partial clear'
+    Assert-Equal 'v1-b-keep' ([System.IO.File]::ReadAllText((Join-Path $g5NormDir 'b_second.bin'))) 'Normal update restored b_second.bin byte-identical after partial clear'
+
+    # Case B: Mod Pack import with z_locked.txt held open
+    $g5PackGame = Join-Path $tempRoot 'Gap5PackGame'
+    $g5PackModDir = Join-Path $g5PackGame 'BepInEx\plugins\LockMod'
+    New-Item -ItemType Directory -Path $g5PackModDir -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $g5PackModDir 'LockMod.dll') -Guid 'LockMod' -PluginName 'LockMod' -Version '1.0.0'
+    Write-Utf8NoBom -Path (Join-Path $g5PackModDir 'a_first.txt') -Content 'pack-v1-a'
+    Write-Utf8NoBom -Path (Join-Path $g5PackModDir 'z_locked.txt') -Content 'pack-v1-z'
+    Write-Utf8NoBom -Path (Join-Path $g5PackModDir 'meta.json') -Content '{"id":"LockMod","artifact":{"fileName":"LockMod_1.0.0.zip","version":"1.0.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/LockMod/releases/download/v1.0.0/LockMod_1.0.0.zip","hash":"sha256:1","extends":null,"dependencies":[],"incompatibilities":[]}}'
+    $g5OrigDllBytes = [System.IO.File]::ReadAllBytes((Join-Path $g5PackModDir 'LockMod.dll'))
+
+    $g5Pack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'LockMod'; displayName = 'LockMod'; source = 'NOMM'; type = 'plugin'
+                version = '2.0.0'; fileName = 'LockMod_2.0.0.zip'
+                downloadUrl = 'https://github.com/orig/LockMod/releases/download/v2.0.0/LockMod_2.0.0.zip'
+            }
+        )
+        unmanagedMods = @()
+    }
+    $g5Resolver = {
+        param($packMod)
+        return [pscustomobject]@{ Path = $g5V2Zip; FileName = 'LockMod_2.0.0.zip'; Version = '2.0.0'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false }
+    }
+    $g5PackLock = [System.IO.File]::Open((Join-Path $g5PackModDir 'z_locked.txt'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        $g5PackRes = Invoke-ModPackApply -Pack $g5Pack -GameDir $g5PackGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $g5Resolver
+    } finally {
+        $g5PackLock.Dispose()
+    }
+    Assert-Equal 1 $g5PackRes.errors.Count 'Pack import reports 1 error when a file is locked during clear'
+    Assert-Equal 'pack-v1-a' ([System.IO.File]::ReadAllText((Join-Path $g5PackModDir 'a_first.txt'))) 'Pack import restored a_first.txt byte-identical after partial clear'
+    Assert-Equal ([System.BitConverter]::ToString($g5OrigDllBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $g5PackModDir 'LockMod.dll')))) 'Pack import restored LockMod.dll byte-identical after partial clear'
+
+    Write-Host '31. Gap 6: Bundled mod shows installed->bundled version & requires confirmCustomBuild for custom builds' -ForegroundColor Cyan
+    # Source game exports bundled Zorduzd 0.4.5
+    $g6SrcGame = Join-Path $tempRoot 'Gap6SrcGame'
+    $g6SrcZor = Join-Path $g6SrcGame 'BepInEx\plugins\Zorduzd'
+    New-Item -ItemType Directory -Path $g6SrcZor -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $g6SrcZor 'zorduzd.dll') -Guid 'Zorduzd' -PluginName 'zorduzd-friend' -Version '0.4.5' -ProductVersion '0.4.5-friend'
+    Write-Utf8NoBom -Path (Join-Path $g6SrcZor 'meta.json') -Content '{"id":"Zorduzd","artifact":{"fileName":"zorduzd.dll","version":"0.4.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/Zorduzd/releases/download/v0.4.0/zorduzd.dll","hash":"sha256:z","extends":null,"dependencies":[],"incompatibilities":[]}}'
+    $g6Zip = Join-Path $tempRoot 'g6_bundled.zip'
+    Export-ModPackZip -GameDir $g6SrcGame -Config (Get-DefaultConfig) -DestinationZip $g6Zip -IncludeModIds @('Zorduzd') | Out-Null
+
+    # Destination game has user's own custom build Zorduzd 0.4.3
+    $g6DstGame = Join-Path $tempRoot 'Gap6DstGame'
+    $g6DstZor = Join-Path $g6DstGame 'BepInEx\plugins\Zorduzd'
+    New-Item -ItemType Directory -Path $g6DstZor -Force | Out-Null
+    $g6DstDll = Join-Path $g6DstZor 'zorduzd.dll'
+    New-SyntheticPluginDll -OutputPath $g6DstDll -Guid 'Zorduzd' -PluginName 'zorduzd-mine' -Version '0.4.3' -ProductVersion '0.4.3-mine'
+    Write-Utf8NoBom -Path (Join-Path $g6DstZor 'meta.json') -Content '{"id":"Zorduzd","artifact":{"fileName":"zorduzd.dll","version":"0.4.0","category":"release","type":"plugin","gameVersion":"0.35.0","downloadUrl":"https://github.com/orig/Zorduzd/releases/download/v0.4.0/zorduzd.dll","hash":"sha256:z","extends":null,"dependencies":[],"incompatibilities":[]}}'
+    $g6MineBytes = [System.IO.File]::ReadAllBytes($g6DstDll)
+
+    $g6Read = Read-ModPackZip -ZipPath $g6Zip
+    $g6Plan = Get-ModPackPlan -Pack $g6Read.Pack -GameDir $g6DstGame -Config (Get-DefaultConfig) -DisableOthers $false
+    Assert-Equal 1 @($g6Plan.bundledMods).Count 'Plan lists bundled Zorduzd'
+    Assert-True ([bool](Get-ObjectProperty -Object $g6Plan.bundledMods[0] -Name 'isInstalled' -Default $false)) 'Bundled plan marks isInstalled=true'
+    Assert-Equal '0.4.3' ([string](Get-ObjectProperty -Object $g6Plan.bundledMods[0] -Name 'installedVersion' -Default '')) 'Bundled plan records installedVersion 0.4.3'
+    Assert-Equal '0.4.5' ([string]$g6Plan.bundledMods[0].version) 'Bundled plan records bundled version 0.4.5'
+    Assert-True ([bool](Get-ObjectProperty -Object $g6Plan.bundledMods[0] -Name 'replacesCustomBuild' -Default $false)) 'Bundled plan flags replacesCustomBuild=true'
+
+    # approvedBundledIds alone MUST NOT replace installed custom build
+    $g6ApplyOnlyBundled = Invoke-ModPackApply -Pack $g6Read.Pack -GameDir $g6DstGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -PackZipPath $g6Zip -ApprovedBundledIds @('Zorduzd')
+    Assert-Equal ([System.BitConverter]::ToString($g6MineBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($g6DstDll))) 'approvedBundledIds alone leaves installed custom build byte-identical'
+
+    # approvedBundledIds + ConfirmCustomBuildIds replaces it after creating a backup
+    $g6ApplyBoth = Invoke-ModPackApply -Pack $g6Read.Pack -GameDir $g6DstGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -PackZipPath $g6Zip -ApprovedBundledIds @('Zorduzd') -ConfirmCustomBuildIds @('Zorduzd')
+    Assert-Equal 0 $g6ApplyBoth.errors.Count 'Bundled custom build replacement with confirmation completes with 0 errors'
+    $g6AfterMeta = Get-PluginDllMetadata -FolderPath $g6DstZor -ModId 'Zorduzd' -GameDir $g6DstGame
+    Assert-Equal '0.4.5' $g6AfterMeta.PluginVersion 'Confirmed bundled replacement installed 0.4.5'
+    $g6Backups = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'Zorduzd') -Directory -ErrorAction SilentlyContinue)
+    Assert-True ($g6Backups.Count -ge 1) 'Backup created before bundled custom build replacement'
+
+    Write-Host '32. Bug 1: Mod Pack GitHub fallback uses -Assets, $rel.Version, and handles $rel.Error' -ForegroundColor Cyan
+    $b1Game = Join-Path $tempRoot 'Bug1GhFallbackGame'
+    New-Item -ItemType Directory -Path (Join-Path $b1Game 'BepInEx\plugins') -Force | Out-Null
+    $b1DllA = Join-Path $tempRoot 'b1_A_120.dll'
+    New-SyntheticPluginDll -OutputPath $b1DllA -Guid 'GhModA' -PluginName 'GhModA' -Version '1.2.0'
+
+    $b1Pack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'GhModA'; displayName = 'GhModA'; source = 'GitHub'; type = 'plugin'
+                version = '1.0.0'; fileName = 'A.dll'
+                downloadUrl = 'https://github.com/owner/moda/releases/download/v1.0.0/A.dll'
+                repo = 'owner/moda'
+            },
+            [pscustomobject]@{
+                id = 'GhModErr'; displayName = 'GhModErr'; source = 'GitHub'; type = 'plugin'
+                version = '1.0.0'; fileName = 'Err.dll'
+                downloadUrl = 'https://github.com/owner/moderr/releases/download/v1.0.0/Err.dll'
+                repo = 'owner/moderr'
+            }
+        )
+        unmanagedMods = @()
+    }
+
+    $origDlB1 = (Get-Item Function:\Invoke-DownloadFile).ScriptBlock
+    $origGhB1 = (Get-Item Function:\Get-LatestGitHubRelease).ScriptBlock
+    try {
+        $script:b1DllARef = $b1DllA
+        function Invoke-DownloadFile {
+            param([string]$Url, [string]$DestinationPath)
+            if ($Url -like '*v1.0.0*') { throw 'HTTP 404 Not Found' }
+            if ($Url -like '*v1.2.0/A.dll*') { Copy-Item -LiteralPath $script:b1DllARef -Destination $DestinationPath -Force; return }
+            throw "Unexpected URL: $Url"
+        }
+        function Get-LatestGitHubRelease {
+            param([string]$Owner, [string]$Repo, $State, [bool]$IncludePrereleases = $false, [scriptblock]$MockTransport = $null)
+            if ($Repo -eq 'moda') {
+                return [pscustomobject]@{
+                    Release   = [pscustomobject]@{ tag_name = 'v1.2.0' }
+                    Version   = '1.2.0'
+                    TagName   = 'v1.2.0'
+                    IsPre     = $false
+                    Assets    = @([pscustomobject]@{ name = 'A.dll'; size = 1024; browser_download_url = 'https://github.com/owner/moda/releases/download/v1.2.0/A.dll' })
+                    Error     = $null
+                    FromCache = $false
+                }
+            }
+            return [pscustomobject]@{ Error = 'GitHub API rate limit exceeded (403)' }
+        }
+
+        $b1State = [pscustomobject]@{ etags = [pscustomobject]@{} }
+        $b1Cfg = Get-DefaultConfig
+        $b1Res = Invoke-ModPackApply -Pack $b1Pack -GameDir $b1Game -Config $b1Cfg -State $b1State -DisableOthers $false -SkipProcessCheck
+        Assert-Equal 1 $b1Res.installed.Count 'GhModA installed via GitHub fallback'
+        Assert-Equal '1.2.0' $b1Res.installed[0].version 'GhModA installed fallback version 1.2.0'
+        Assert-True (@($b1Res.warnings | Where-Object { $_ -match 'exact version 1\.0\.0 unavailable' -and $_ -match '1\.2\.0' }).Count -eq 1) 'Emits exact version unavailable fallback warning'
+        Assert-Equal 1 $b1Res.errors.Count 'GhModErr reports 1 error while GhModA still installed'
+        Assert-True ($b1Res.errors[0].error -match 'rate limit exceeded') 'GhModErr error includes $rel.Error message'
+    } finally {
+        Set-Item Function:\Invoke-DownloadFile -Value $origDlB1
+        Set-Item Function:\Get-LatestGitHubRelease -Value $origGhB1
+    }
+
+    Write-Host '33. Bug 2: Mod Pack import saves includePrereleases & assetPattern via Set-ModOverride -Updates' -ForegroundColor Cyan
+    $b2Game = Join-Path $tempRoot 'Bug2OverridesGame'
+    New-Item -ItemType Directory -Path (Join-Path $b2Game 'BepInEx\plugins') -Force | Out-Null
+    $b2PreDll = Join-Path $tempRoot 'b2_pre.dll'
+    $b2PatDll = Join-Path $tempRoot 'b2_pat.dll'
+    New-SyntheticPluginDll -OutputPath $b2PreDll -Guid 'PreMod' -PluginName 'PreMod' -Version '1.0.0-beta1'
+    New-SyntheticPluginDll -OutputPath $b2PatDll -Guid 'PatMod' -PluginName 'PatMod' -Version '1.0.0'
+
+    $b2Pack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'PreMod'; displayName = 'PreMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.0.0-beta1'; fileName = 'PreMod.dll'; category = 'preRelease'
+                includePrereleases = $true; assetPattern = ''
+                downloadUrl = 'https://github.com/orig/PreMod/releases/download/v1.0.0-beta1/PreMod.dll'
+            },
+            [pscustomobject]@{
+                id = 'PatMod'; displayName = 'PatMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.0.0'; fileName = 'PatMod-nomm.dll'; category = 'release'
+                includePrereleases = $false; assetPattern = '*-nomm.dll'
+                downloadUrl = 'https://github.com/orig/PatMod/releases/download/v1.0.0/PatMod-nomm.dll'
+            }
+        )
+        unmanagedMods = @()
+    }
+    $b2Resolver = {
+        param($packMod)
+        if ($packMod.id -eq 'PreMod') { return [pscustomobject]@{ Path = $b2PreDll; FileName = 'PreMod.dll'; Version = '1.0.0-beta1'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false } }
+        return [pscustomobject]@{ Path = $b2PatDll; FileName = 'PatMod-nomm.dll'; Version = '1.0.0'; DownloadUrl = $packMod.downloadUrl; UsedFallback = $false }
+    }
+    $b2Cfg = Get-DefaultConfig
+    $b2Res = Invoke-ModPackApply -Pack $b2Pack -GameDir $b2Game -Config $b2Cfg -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $b2Resolver
+    Assert-Equal 0 $b2Res.errors.Count 'Pre-release and assetPattern NOMM mods import with 0 errors'
+    Assert-Equal 2 $b2Res.installed.Count 'Both PreMod and PatMod are listed as installed'
+    $ovPre = Get-ModOverride -Config $b2Cfg -ModId 'PreMod'
+    $ovPat = Get-ModOverride -Config $b2Cfg -ModId 'PatMod'
+    Assert-True ($null -ne $ovPre -and [bool](Get-ObjectProperty -Object $ovPre -Name 'includePrereleases' -Default $false)) 'PreMod includePrereleases=true saved in modOverrides'
+    Assert-True ($null -ne $ovPat -and [string](Get-ObjectProperty -Object $ovPat -Name 'assetPattern' -Default '') -eq '*-nomm.dll') 'PatMod assetPattern saved in modOverrides'
+
+    Write-Host '34. Bug 3: Running game guard (Assert-GameNotRunning) blocks updates, handoff, overwrite install & rollback' -ForegroundColor Cyan
+    $b3Game = Join-Path $tempRoot 'Bug3RunningGame'
+    $b3ModDir = Join-Path $b3Game 'BepInEx\plugins\RunGuardMod'
+    New-Item -ItemType Directory -Path $b3ModDir -Force | Out-Null
+    $b3DllPath = Join-Path $b3ModDir 'RunGuardMod.dll'
+    Write-Utf8NoBom -Path $b3DllPath -Content 'original-v1-bytes'
+    $b3OrigBytes = [System.IO.File]::ReadAllBytes($b3DllPath)
+    $b3Bak = Backup-ModFolder -ModId 'RunGuardMod' -FolderPath $b3ModDir -MaxBackups 3
+    $b3NewAsset = Join-Path $tempRoot 'b3_new.dll'
+    Write-Utf8NoBom -Path $b3NewAsset -Content 'new-v2-bytes'
+
+    $origIsRunningFn = if (Test-Path Function:\Test-IsGameRunning) { (Get-Item Function:\Test-IsGameRunning).ScriptBlock } else { $null }
+    try {
+        function Test-IsGameRunning { return $true }
+
+        $assertErr = ''
+        try { Assert-GameNotRunning -Action 'updating mods' } catch { $assertErr = $_.Exception.Message }
+        Assert-Equal 'Close Nuclear Option before updating mods.' $assertErr 'Assert-GameNotRunning throws expected message'
+
+        # Install-NomnomMod overwriting existing folder is blocked
+        $b3Rec = [pscustomobject]@{
+            Id = 'RunGuardMod'; DisplayName = 'RunGuardMod'; Type = 'plugin'; Extends = $null
+            LatestStable = [pscustomobject]@{ fileName = 'RunGuardMod.dll'; version = '2.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://example/RunGuardMod.dll' }
+            LatestAny = $null
+        }
+        $b3InstErr = ''
+        try {
+            Install-NomnomMod -NomnomRecord $b3Rec -GameDir $b3Game -DownloadOverridePath $b3NewAsset | Out-Null
+        } catch { $b3InstErr = $_.Exception.Message }
+        Assert-True ($b3InstErr -match 'Close Nuclear Option') 'Install-NomnomMod blocks overwriting existing folder when game is running'
+        Assert-Equal ([System.BitConverter]::ToString($b3OrigBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($b3DllPath))) 'Blocked overwrite leaves DLL byte-identical'
+
+        # Invoke-NommHandoff is blocked
+        $b3GhMod = [pscustomobject]@{ Id = 'RunGuardMod'; FolderPath = $b3ModDir; Version = '1.0.0'; FileName = 'RunGuardMod.dll'; DownloadUrl = ''; Category = 'release' }
+        $b3HandoffErr = ''
+        try {
+            Invoke-NommHandoff -GitHubMod $b3GhMod -NomnomRecord $b3Rec -GameDir $b3Game -Config (Get-DefaultConfig) -DownloadOverridePath $b3NewAsset | Out-Null
+        } catch { $b3HandoffErr = $_.Exception.Message }
+        Assert-True ($b3HandoffErr -match 'Close Nuclear Option') 'Invoke-NommHandoff blocks when game is running'
+        Assert-Equal ([System.BitConverter]::ToString($b3OrigBytes)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes($b3DllPath))) 'Blocked handoff leaves DLL byte-identical'
+
+        # Invoke-ModRollback is blocked
+        $b3RbErr = ''
+        try {
+            Invoke-ModRollback -Mod ([pscustomobject]@{ Id = 'RunGuardMod'; FolderPath = $b3ModDir; Source = 'NOMM' }) -BackupPath $b3Bak -Config (Get-DefaultConfig) -GameDir $b3Game | Out-Null
+        } catch { $b3RbErr = $_.Exception.Message }
+        Assert-True ($b3RbErr -match 'Close Nuclear Option') 'Invoke-ModRollback blocks when game is running'
+
+        # Read-only export still works while game is running
+        $b3Exp = Export-ModPack -GameDir $b3Game -Config (Get-DefaultConfig)
+        Assert-True ($null -ne $b3Exp) 'Read-only Export-ModPack is NOT blocked while game is running'
+    } finally {
+        if ($null -ne $origIsRunningFn) {
+            Set-Item Function:\Test-IsGameRunning -Value $origIsRunningFn
+        } elseif (Test-Path Function:\Test-IsGameRunning) {
+            Remove-Item Function:\Test-IsGameRunning
+        }
+    }
+
+    Write-Host '35. Bug 4: Single-file local mod rollback restores file safely and validates backup contents' -ForegroundColor Cyan
+    $b4Dir = Join-Path $tempRoot 'Bug4LooseRollback'
+    New-Item -ItemType Directory -Path $b4Dir -Force | Out-Null
+    $b4Loose = Join-Path $b4Dir 'Loose.dll'
+    Write-Utf8NoBom -Path $b4Loose -Content 'loose-v1-content'
+    $b4Bak = Backup-ModFolder -ModId 'Loose.dll' -FolderPath $b4Loose -MaxBackups 3
+    Write-Utf8NoBom -Path $b4Loose -Content 'loose-v2-content'
+
+    Restore-ModBackup -ModId 'Loose.dll' -BackupPath $b4Bak -TargetFolder $b4Loose
+    Assert-True (Test-Path -LiteralPath $b4Loose -PathType Leaf) 'After rollback, Loose.dll is still a file (not deleted or turned into a folder)'
+    Assert-Equal 'loose-v1-content' ([System.IO.File]::ReadAllText($b4Loose)) 'After rollback, Loose.dll content is restored to v1'
+
+    # Wrongly named or missing file in backup -> throws and leaves v2 untouched
+    Write-Utf8NoBom -Path $b4Loose -Content 'loose-v2-keep'
+    $b4BadBak = Join-Path $tempRoot 'b4_bad_backup'
+    New-Item -ItemType Directory -Path $b4BadBak -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $b4BadBak 'OtherName.dll') -Content 'wrong-file'
+    $b4BadErr = ''
+    try {
+        Restore-ModBackup -ModId 'Loose.dll' -BackupPath $b4BadBak -TargetFolder $b4Loose
+    } catch {
+        $b4BadErr = $_.Exception.Message
+    }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($b4BadErr)) 'Backup with wrongly named file throws an error'
+    Assert-True (Test-Path -LiteralPath $b4Loose -PathType Leaf) 'On bad backup, Loose.dll is still a file'
+    Assert-Equal 'loose-v2-keep' ([System.IO.File]::ReadAllText($b4Loose)) 'On bad backup, Loose.dll v2 is untouched'
+
+    Write-Host '36. Bug 5: GitHub-tracked mod rollback restores config metadata (and handles old backups & pruning)' -ForegroundColor Cyan
+    $b5Game = Join-Path $tempRoot 'Bug5GhRollbackGame'
+    $b5ModDir = Join-Path $b5Game 'BepInEx\plugins\TrackedGhMod'
+    New-Item -ItemType Directory -Path $b5ModDir -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $b5ModDir 'TrackedGhMod.dll') -Guid 'TrackedGhMod' -PluginName 'TrackedGhMod' -Version '1.0.0'
+
+    $b5Cfg = Get-DefaultConfig
+    $b5Entry = [pscustomobject]@{
+        name               = 'TrackedGhMod'
+        repo               = 'owner/trackedgh'
+        type               = 'plugin'
+        includePrereleases = $false
+        assetPattern       = '*.dll'
+        installedVersion   = '1.0.0'
+        installedTag       = 'v1.0.0'
+        installedAsset     = 'TrackedGhMod_1.0.0.dll'
+        downloadUrl        = 'https://github.com/owner/trackedgh/releases/download/v1.0.0/TrackedGhMod_1.0.0.dll'
+    }
+    $b5Cfg.githubMods = @($b5Entry)
+    Save-Config -Config $b5Cfg
+
+    # Backup 1.0.0 with GitHub metadata sidecar
+    $b5Bak1 = Backup-ModFolder -ModId 'TrackedGhMod' -FolderPath $b5ModDir -MaxBackups 2 -GitHubMetadata $b5Entry
+    Assert-True (Test-Path -LiteralPath "$b5Bak1.json" -PathType Leaf) 'Sidecar <stamp>.json created beside backup folder'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $b5Bak1 'metadata.json'))) 'No sidecar placed inside backup folder'
+
+    # Simulate update to 2.0.0
+    New-SyntheticPluginDll -OutputPath (Join-Path $b5ModDir 'TrackedGhMod.dll') -Guid 'TrackedGhMod' -PluginName 'TrackedGhMod' -Version '2.0.0'
+    $b5Entry.installedVersion = '2.0.0'
+    $b5Entry.installedTag = 'v2.0.0'
+    $b5Entry.installedAsset = 'TrackedGhMod_2.0.0.dll'
+    $b5Entry.downloadUrl = 'https://github.com/owner/trackedgh/releases/download/v2.0.0/TrackedGhMod_2.0.0.dll'
+    Save-Config -Config $b5Cfg
+
+    # Roll back to 1.0.0 via shared Invoke-ModRollback
+    $b5ScanBefore = Get-InstalledMods -GameDir $b5Game -Config $b5Cfg
+    $b5ModBefore = @($b5ScanBefore.GitHubMods | Where-Object { $_.Id -eq 'TrackedGhMod' })[0]
+    $b5RbRes = Invoke-ModRollback -Mod $b5ModBefore -BackupPath $b5Bak1 -Config $b5Cfg -GameDir $b5Game -SkipProcessCheck
+    Assert-Equal '1.0.0' $b5Cfg.githubMods[0].installedVersion 'Rollback restored installedVersion=1.0.0 in config'
+    Assert-Equal 'v1.0.0' $b5Cfg.githubMods[0].installedTag 'Rollback restored installedTag=v1.0.0 in config'
+    Assert-Equal 'TrackedGhMod_1.0.0.dll' $b5Cfg.githubMods[0].installedAsset 'Rollback restored installedAsset in config'
+    Assert-Equal 'https://github.com/owner/trackedgh/releases/download/v1.0.0/TrackedGhMod_1.0.0.dll' $b5Cfg.githubMods[0].downloadUrl 'Rollback restored downloadUrl in config'
+    Assert-True (@(Get-ChildItem -LiteralPath $b5ModDir -Filter '*.json' -ErrorAction SilentlyContinue).Count -eq 0) 'Sidecar json never appears in the mod folder'
+    Assert-Equal 1 @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'TrackedGhMod') -Directory).Count 'Sidecar json is not counted as a backup directory'
+
+    # Scan with fake 2.0.0 release must show UPDATE again
+    $b5ScanAfter = Get-InstalledMods -GameDir $b5Game -Config $b5Cfg
+    $b5ModAfter = @($b5ScanAfter.GitHubMods | Where-Object { $_.Id -eq 'TrackedGhMod' })[0]
+    Assert-Equal 1 (Compare-ModVersion -VersionA '2.0.0' -VersionB $b5ModAfter.Version) 'After rollback, 2.0.0 release is ahead of restored 1.0.0 (shows UPDATE)'
+
+    # Old backup without sidecar: uses restored DLL version and clears tag/asset/url
+    $b5OldBak = Join-Path $tempRoot 'b5_old_backup_no_sidecar'
+    New-Item -ItemType Directory -Path $b5OldBak -Force | Out-Null
+    New-SyntheticPluginDll -OutputPath (Join-Path $b5OldBak 'TrackedGhMod.dll') -Guid 'TrackedGhMod' -PluginName 'TrackedGhMod' -Version '0.9.0'
+    $b5Cfg.githubMods[0].installedVersion = '2.0.0'
+    $b5Cfg.githubMods[0].installedTag = 'v2.0.0'
+    $b5Cfg.githubMods[0].installedAsset = 'TrackedGhMod_2.0.0.dll'
+    $b5Cfg.githubMods[0].downloadUrl = 'https://example/2.0.0.dll'
+    Invoke-ModRollback -Mod $b5ModAfter -BackupPath $b5OldBak -Config $b5Cfg -GameDir $b5Game -SkipProcessCheck | Out-Null
+    Assert-Equal '0.9.0' $b5Cfg.githubMods[0].installedVersion 'Old backup without sidecar uses restored DLL version 0.9.0'
+    Assert-Equal '' $b5Cfg.githubMods[0].installedTag 'Old backup without sidecar clears installedTag'
+    Assert-Equal '' $b5Cfg.githubMods[0].installedAsset 'Old backup without sidecar clears installedAsset'
+    Assert-Equal '' $b5Cfg.githubMods[0].downloadUrl 'Old backup without sidecar clears downloadUrl'
+
+    # Old backup without sidecar AND no readable DLL -> leaves entry unchanged and warns version is unknown
+    $b5UnkBak = Join-Path $tempRoot 'b5_old_backup_unreadable'
+    New-Item -ItemType Directory -Path $b5UnkBak -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $b5UnkBak 'readme.txt') -Content 'no-dll'
+    $b5Cfg.githubMods[0].installedVersion = '2.0.0'
+    $b5UnkRes = Invoke-ModRollback -Mod $b5ModAfter -BackupPath $b5UnkBak -Config $b5Cfg -GameDir $b5Game -SkipProcessCheck
+    Assert-Equal '2.0.0' $b5Cfg.githubMods[0].installedVersion 'Unreadable old backup leaves installedVersion unchanged'
+    Assert-True ($b5UnkRes.Warning -match 'unknown') 'Unreadable old backup warns user that version is unknown'
+
+    # Failed restore does NOT change config
+    $b5Cfg.githubMods[0].installedVersion = '3.0.0'
+    $b5FailThrew = $false
+    try {
+        Invoke-ModRollback -Mod $b5ModAfter -BackupPath (Join-Path $tempRoot 'does_not_exist_backup') -Config $b5Cfg -GameDir $b5Game -SkipProcessCheck | Out-Null
+    } catch { $b5FailThrew = $true }
+    Assert-True $b5FailThrew 'Failed restore throws'
+    Assert-Equal '3.0.0' $b5Cfg.githubMods[0].installedVersion 'Failed restore leaves config unchanged'
+
+    # Backup pruning deletes pruned sidecar .json too
+    Start-Sleep -Milliseconds 15
+    $b5Bak2 = Backup-ModFolder -ModId 'TrackedGhMod' -FolderPath $b5ModDir -MaxBackups 2 -GitHubMetadata $b5Entry
+    Start-Sleep -Milliseconds 15
+    $b5Bak3 = Backup-ModFolder -ModId 'TrackedGhMod' -FolderPath $b5ModDir -MaxBackups 2 -GitHubMetadata $b5Entry
+    Assert-True (-not (Test-Path -LiteralPath "$b5Bak1.json")) 'Pruned backup sidecar <stamp>.json is also deleted'
+    Assert-True (Test-Path -LiteralPath "$b5Bak3.json" -PathType Leaf) 'Kept backup sidecar <stamp>.json remains'
+
+    Write-Host '37. Gap 1: Install-NomnomMod over existing folder creates backup and restores on locked file' -ForegroundColor Cyan
+    $g1InstGame = Join-Path $tempRoot 'Gap1InstallBackupGame'
+    $g1ModDir = Join-Path $g1InstGame 'BepInEx\plugins\ExistingInstallMod'
+    New-Item -ItemType Directory -Path $g1ModDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $g1ModDir 'a_old.txt') -Content 'old-file-a'
+    Write-Utf8NoBom -Path (Join-Path $g1ModDir 'z_locked.txt') -Content 'old-file-z'
+    Write-Utf8NoBom -Path (Join-Path $g1ModDir 'OldMod.dll') -Content 'old-dll-bytes'
+
+    $g1Stage = Join-Path $tempRoot 'g1_new_stage'
+    New-Item -ItemType Directory -Path $g1Stage -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $g1Stage 'NewMod.dll') -Content 'new-dll-bytes'
+    $g1NewZip = Join-Path $tempRoot 'ExistingInstallMod_2.0.0.zip'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($g1Stage, $g1NewZip)
+
+    $g1Rec = [pscustomobject]@{
+        Id = 'ExistingInstallMod'; DisplayName = 'ExistingInstallMod'; Type = 'plugin'; Extends = $null
+        LatestStable = [pscustomobject]@{ fileName = 'ExistingInstallMod_2.0.0.zip'; version = '2.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://example/ExistingInstallMod_2.0.0.zip' }
+        LatestAny = $null
+    }
+
+    # Case A: With one file locked (FileShare.Read allows backup, blocks delete), install fails, backup exists, and every other old file is restored byte-identical
+    $g1Lock = [System.IO.File]::Open((Join-Path $g1ModDir 'z_locked.txt'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $g1LockErr = ''
+    try {
+        Install-NomnomMod -NomnomRecord $g1Rec -GameDir $g1InstGame -DownloadOverridePath $g1NewZip -SkipProcessCheck | Out-Null
+    } catch {
+        $g1LockErr = $_.Exception.Message
+    } finally {
+        $g1Lock.Dispose()
+    }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($g1LockErr)) 'Install over existing folder fails when a file is locked'
+    $g1Baks = @(Get-ChildItem -LiteralPath (Join-Path $script:BackupsDir 'ExistingInstallMod') -Directory -ErrorAction SilentlyContinue)
+    Assert-True ($g1Baks.Count -ge 1) 'Backup folder created before overwriting existing folder'
+    Assert-True (Test-Path -LiteralPath (Join-Path $g1Baks[0].FullName 'a_old.txt') -PathType Leaf) 'Backup holds old files'
+    Assert-Equal 'old-file-a' ([System.IO.File]::ReadAllText((Join-Path $g1ModDir 'a_old.txt'))) 'On locked-file failure, a_old.txt is restored byte-identical'
+    Assert-Equal 'old-dll-bytes' ([System.IO.File]::ReadAllText((Join-Path $g1ModDir 'OldMod.dll'))) 'On locked-file failure, OldMod.dll is restored byte-identical'
+
+    # Case B: Unlocked install over existing folder succeeds and returns BackupPath
+    $g1OkRes = Install-NomnomMod -NomnomRecord $g1Rec -GameDir $g1InstGame -DownloadOverridePath $g1NewZip -SkipProcessCheck
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty -Object $g1OkRes -Name 'BackupPath' -Default ''))) 'Install-NomnomMod reports BackupPath when overwriting existing folder'
+    Assert-True (Test-Path -LiteralPath (Join-Path $g1ModDir 'NewMod.dll') -PathType Leaf) 'NewMod.dll installed cleanly'
+
+    Write-Host '38. Gap 2: Preflight lock check prevents half-deleted mod on rollback and uninstall' -ForegroundColor Cyan
+    $g2LockGame = Join-Path $tempRoot 'Gap2LockPreflightGame'
+    $g2ModDir = Join-Path $g2LockGame 'BepInEx\plugins\PreflightLockMod'
+    $g2MapsDir = Join-Path $g2ModDir 'maps'
+    New-Item -ItemType Directory -Path $g2MapsDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $g2ModDir 'a_file.txt') -Content 'v1-a'
+    Write-Utf8NoBom -Path (Join-Path $g2ModDir 'z_locked.dll') -Content 'v1-z'
+    Write-Utf8NoBom -Path (Join-Path $g2MapsDir 'my.nomapz') -Content 'my-map-data'
+    $g2Bak = Backup-ModFolder -ModId 'PreflightLockMod' -FolderPath $g2ModDir -MaxBackups 3
+
+    # Update files to v2, then lock z_locked.dll
+    Write-Utf8NoBom -Path (Join-Path $g2ModDir 'a_file.txt') -Content 'v2-a'
+    Write-Utf8NoBom -Path (Join-Path $g2ModDir 'z_locked.dll') -Content 'v2-z'
+    $g2ModObj = [pscustomobject]@{ Id = 'PreflightLockMod'; FolderPath = $g2ModDir; Source = 'NOMM'; RepoKey = $null }
+
+    $g2Handle = [System.IO.File]::Open((Join-Path $g2ModDir 'z_locked.dll'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $g2RbErr = ''
+    $g2UninstErr = ''
+    try {
+        try {
+            Invoke-ModRollback -Mod $g2ModObj -BackupPath $g2Bak -Config (Get-DefaultConfig) -GameDir $g2LockGame -SkipProcessCheck | Out-Null
+        } catch {
+            $g2RbErr = $_.Exception.Message
+        }
+        Assert-True ($g2RbErr -match 'z_locked\.dll') 'Rollback fails and names the locked file z_locked.dll'
+        Assert-Equal 'v2-a' ([System.IO.File]::ReadAllText((Join-Path $g2ModDir 'a_file.txt'))) 'Failed rollback leaves a_file.txt completely unchanged (not deleted or half-restored)'
+        Assert-Equal 'my-map-data' ([System.IO.File]::ReadAllText((Join-Path $g2MapsDir 'my.nomapz'))) 'Failed rollback leaves maps\my.nomapz unchanged'
+
+        try {
+            Remove-InstalledMod -Mod $g2ModObj -GameDir $g2LockGame -Config (Get-DefaultConfig) -SkipProcessCheck | Out-Null
+        } catch {
+            $g2UninstErr = $_.Exception.Message
+        }
+        Assert-True ($g2UninstErr -match 'z_locked\.dll') 'Uninstall fails and names the locked file z_locked.dll'
+        Assert-Equal 'v2-a' ([System.IO.File]::ReadAllText((Join-Path $g2ModDir 'a_file.txt'))) 'Failed uninstall leaves a_file.txt completely unchanged'
+        Assert-True (Test-Path -LiteralPath (Join-Path $g2MapsDir 'my.nomapz') -PathType Leaf) 'Failed uninstall leaves maps\my.nomapz in place (not moved away)'
+        Assert-Equal 'my-map-data' ([System.IO.File]::ReadAllText((Join-Path $g2MapsDir 'my.nomapz'))) 'Failed uninstall leaves maps\my.nomapz byte-identical'
+    } finally {
+        $g2Handle.Dispose()
+    }
+
+    Write-Host '39. Auto-restore kept maps on reinstall, mod pack import, bundled mod & rollback' -ForegroundColor Cyan
+    $kmGame = Join-Path $tempRoot 'KeptMapsRestoreGame'
+    $kmModDir = Join-Path $kmGame 'BepInEx\plugins\MapRestoreMod'
+    $kmOtherKept = Join-Path $script:LocalDir 'kept-maps\OtherUnrelatedMod\20260101-000000-000\maps'
+    New-Item -ItemType Directory -Path (Join-Path $kmModDir 'maps\sub'), $kmOtherKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmOtherKept 'untouched.nomapz') -Content 'other-mod-map'
+    Write-Utf8NoBom -Path (Join-Path $kmModDir 'MapRestoreMod.dll') -Content 'dll-v1'
+    Write-Utf8NoBom -Path (Join-Path $kmModDir 'meta.json') -Content '{"id":"MapRestoreMod","artifact":{"version":"1.0.0"}}'
+    $kmBytesA = [byte[]](11, 22, 33, 44)
+    $kmBytesB = [byte[]](55, 66, 77, 88)
+    $kmBytesC = [byte[]](99, 100, 101, 102)
+    $kmBytesTxt = [byte[]](72, 105, 33)
+    [System.IO.File]::WriteAllBytes((Join-Path $kmModDir 'maps\a.nomapz'), $kmBytesA)
+    [System.IO.File]::WriteAllBytes((Join-Path $kmModDir 'b.nomapz'), $kmBytesB)
+    [System.IO.File]::WriteAllBytes((Join-Path $kmModDir 'maps\sub\c.nomapz'), $kmBytesC)
+    [System.IO.File]::WriteAllBytes((Join-Path $kmModDir 'maps\readme.txt'), $kmBytesTxt)
+
+    # Test 1: Uninstall -> reinstall via Install-NomnomMod restores all maps & removes empty kept folder
+    $kmModObj = [pscustomobject]@{ Id = 'MapRestoreMod'; FolderPath = $kmModDir; Source = 'NOMM'; RepoKey = $null }
+    $kmUninst = Remove-InstalledMod -Mod $kmModObj -GameDir $kmGame -Config (Get-DefaultConfig) -SkipProcessCheck
+    Assert-True (-not (Test-Path -LiteralPath $kmModDir)) 'MapRestoreMod uninstalled cleanly'
+
+    $kmAssetDll = Join-Path $tempRoot 'km_reinstall.dll'
+    New-SyntheticPluginDll -OutputPath $kmAssetDll -Guid 'MapRestoreMod' -PluginName 'MapRestoreMod' -Version '1.0.0'
+    $kmRec = [pscustomobject]@{
+        Id = 'MapRestoreMod'; DisplayName = 'MapRestoreMod'; Type = 'plugin'; Extends = $null
+        LatestStable = [pscustomobject]@{ fileName = 'MapRestoreMod.dll'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://example/MapRestoreMod.dll' }
+        LatestAny = $null
+    }
+    $kmReinst = Install-NomnomMod -NomnomRecord $kmRec -GameDir $kmGame -DownloadOverridePath $kmAssetDll -SkipProcessCheck
+    Assert-Equal ([System.BitConverter]::ToString($kmBytesA)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $kmModDir 'maps\a.nomapz')))) 'Test 1: maps\a.nomapz restored byte-identical via Install-NomnomMod'
+    Assert-Equal ([System.BitConverter]::ToString($kmBytesB)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $kmModDir 'b.nomapz')))) 'Test 1: root b.nomapz restored byte-identical via Install-NomnomMod'
+    Assert-Equal ([System.BitConverter]::ToString($kmBytesC)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $kmModDir 'maps\sub\c.nomapz')))) 'Test 1: nested maps\sub\c.nomapz restored byte-identical'
+    Assert-Equal ([System.BitConverter]::ToString($kmBytesTxt)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $kmModDir 'maps\readme.txt')))) 'Test 1: non-.nomapz file inside maps\ restored byte-identical'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $script:LocalDir 'kept-maps\MapRestoreMod'))) 'Test 1: empty kept-maps\MapRestoreMod folder removed'
+    Assert-True ([string]$kmReinst.KeptMaps.Message -match 'Put back') 'Test 1: Install-NomnomMod reports restored maps message'
+
+    # Test 2a: Mod Pack import restores kept maps
+    Remove-InstalledMod -Mod $kmModObj -GameDir $kmGame -Config (Get-DefaultConfig) -SkipProcessCheck | Out-Null
+    $kmPack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @(
+            [pscustomobject]@{
+                id = 'MapRestoreMod'; displayName = 'MapRestoreMod'; source = 'NOMM'; type = 'plugin'
+                version = '1.0.0'; fileName = 'MapRestoreMod.dll'
+                downloadUrl = 'https://github.com/orig/MapRestoreMod/releases/download/v1.0.0/MapRestoreMod.dll'
+            }
+        )
+        unmanagedMods = @()
+    }
+    $kmResolver = { param($pm) return [pscustomobject]@{ Path = $kmAssetDll; FileName = 'MapRestoreMod.dll'; Version = '1.0.0'; DownloadUrl = $pm.downloadUrl; UsedFallback = $false } }
+    $kmPackRes = Invoke-ModPackApply -Pack $kmPack -GameDir $kmGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -LocalAssetResolver $kmResolver
+    Assert-Equal 0 $kmPackRes.errors.Count 'Test 2a: Mod pack import succeeds'
+    Assert-True (Test-Path -LiteralPath (Join-Path $kmModDir 'maps\a.nomapz') -PathType Leaf) 'Test 2a: Mod pack import restored maps\a.nomapz'
+    Assert-True (@($kmPackRes.warnings | Where-Object { $_ -match 'Put back' }).Count -ge 1) 'Test 2a: Mod pack result reports restored maps'
+
+    # Test 2b: Bundled folder mod restores kept maps
+    $kmBunSrc = Join-Path $tempRoot 'KmBundledSrc'
+    $kmBunMod = Join-Path $kmBunSrc 'BepInEx\plugins\BunMapMod'
+    New-Item -ItemType Directory -Path $kmBunMod -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmBunMod 'BunMapMod.dll') -Content 'bun-dll'
+    $kmBunZip = Join-Path $tempRoot 'km_bun.zip'
+    Export-ModPackZip -GameDir $kmBunSrc -Config (Get-DefaultConfig) -DestinationZip $kmBunZip -IncludeModIds @('BunMapMod') | Out-Null
+    $kmBunKept = Join-Path $script:LocalDir 'kept-maps\BunMapMod\20260102-000000-000\maps'
+    New-Item -ItemType Directory -Path $kmBunKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmBunKept 'bun.nomapz') -Content 'bun-map-bytes'
+    $kmBunRead = Read-ModPackZip -ZipPath $kmBunZip
+    $kmBunRes = Invoke-ModPackApply -Pack $kmBunRead.Pack -GameDir $kmGame -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck -PackZipPath $kmBunZip -ApprovedBundledIds @('BunMapMod')
+    Assert-Equal 0 $kmBunRes.errors.Count 'Test 2b: Bundled folder mod import succeeds'
+    Assert-Equal 'bun-map-bytes' ([System.IO.File]::ReadAllText((Join-Path $kmGame 'BepInEx\plugins\BunMapMod\maps\bun.nomapz'))) 'Test 2b: Bundled folder mod restored kept map'
+
+    # Test 2c: Invoke-ModRollback restores kept maps
+    $kmRbBak = Backup-ModFolder -ModId 'MapRestoreMod' -FolderPath $kmModDir -MaxBackups 3
+    $kmRbKept = Join-Path $script:LocalDir 'kept-maps\MapRestoreMod\20260103-000000-000\maps'
+    New-Item -ItemType Directory -Path $kmRbKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmRbKept 'rb_extra.nomapz') -Content 'rb-kept-map'
+    $kmRbRes = Invoke-ModRollback -Mod $kmModObj -BackupPath $kmRbBak -Config (Get-DefaultConfig) -GameDir $kmGame -SkipProcessCheck
+    Assert-Equal 'rb-kept-map' ([System.IO.File]::ReadAllText((Join-Path $kmModDir 'maps\rb_extra.nomapz'))) 'Test 2c: Invoke-ModRollback restored kept map'
+
+    # Test 3: Existing map in mod folder is NOT overwritten; kept one stays with warning including path
+    $kmExistKept = Join-Path $script:LocalDir 'kept-maps\MapRestoreMod\20260104-000000-000\maps'
+    New-Item -ItemType Directory -Path $kmExistKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmExistKept 'a.nomapz') -Content 'older-kept-version'
+    $kmT3 = Restore-KeptMaps -ModId 'MapRestoreMod' -TargetFolder $kmModDir
+    Assert-Equal ([System.BitConverter]::ToString($kmBytesA)) ([System.BitConverter]::ToString([System.IO.File]::ReadAllBytes((Join-Path $kmModDir 'maps\a.nomapz')))) 'Test 3: Existing maps\a.nomapz is NOT overwritten'
+    Assert-True (Test-Path -LiteralPath (Join-Path $kmExistKept 'a.nomapz') -PathType Leaf) 'Test 3: Conflicting kept map stays in kept-maps'
+    Assert-True ($kmT3.Warning -match 'a\.nomapz' -and $kmT3.Warning -match 'kept-maps') 'Test 3: Warning names left-behind file and kept-maps path'
+    Remove-Item -LiteralPath (Join-Path $script:LocalDir 'kept-maps\MapRestoreMod') -Recurse -Force -ErrorAction SilentlyContinue
+
+    # Test 4: Two kept stamps -> newest wins, older duplicate stays, older unique map is restored
+    $kmMultiTarget = Join-Path $tempRoot 'KmMultiTarget'
+    New-Item -ItemType Directory -Path $kmMultiTarget -Force | Out-Null
+    $kmOldStamp = Join-Path $script:LocalDir 'kept-maps\MultiStampMod\20260101-100000-000\maps'
+    $kmNewStamp = Join-Path $script:LocalDir 'kept-maps\MultiStampMod\20260102-100000-000\maps'
+    New-Item -ItemType Directory -Path $kmOldStamp, $kmNewStamp -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmOldStamp 'shared.nomapz') -Content 'old-shared'
+    Write-Utf8NoBom -Path (Join-Path $kmOldStamp 'older_only.nomapz') -Content 'old-unique'
+    Write-Utf8NoBom -Path (Join-Path $kmNewStamp 'shared.nomapz') -Content 'new-shared'
+    $kmT4 = Restore-KeptMaps -ModId 'MultiStampMod' -TargetFolder $kmMultiTarget
+    Assert-Equal 'new-shared' ([System.IO.File]::ReadAllText((Join-Path $kmMultiTarget 'maps\shared.nomapz'))) 'Test 4: Newest kept copy of shared.nomapz wins'
+    Assert-Equal 'old-unique' ([System.IO.File]::ReadAllText((Join-Path $kmMultiTarget 'maps\older_only.nomapz'))) 'Test 4: Older unique map older_only.nomapz is also restored'
+    Assert-True (Test-Path -LiteralPath (Join-Path $kmOldStamp 'shared.nomapz') -PathType Leaf) 'Test 4: Older duplicate shared.nomapz stays in kept-maps'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $script:LocalDir 'kept-maps\MultiStampMod\20260102-100000-000'))) 'Test 4: Empty newest stamp folder cleaned up'
+
+    # Test 5: One kept file locked -> install still succeeds, locked file stays, others restored, warning shown
+    $kmLockKept = Join-Path $script:LocalDir 'kept-maps\LockKeptMod\20260105-000000-000\maps'
+    New-Item -ItemType Directory -Path $kmLockKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmLockKept 'good.nomapz') -Content 'good-map'
+    $kmLockedFile = Join-Path $kmLockKept 'locked.nomapz'
+    Write-Utf8NoBom -Path $kmLockedFile -Content 'locked-map'
+    $kmLockRec = [pscustomobject]@{
+        Id = 'LockKeptMod'; DisplayName = 'LockKeptMod'; Type = 'plugin'; Extends = $null
+        LatestStable = [pscustomobject]@{ fileName = 'LockKeptMod.dll'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://example/LockKeptMod.dll' }
+        LatestAny = $null
+    }
+    $kmLockH = [System.IO.File]::Open($kmLockedFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        $kmLockInst = Install-NomnomMod -NomnomRecord $kmLockRec -GameDir $kmGame -DownloadOverridePath $kmAssetDll -SkipProcessCheck
+    } finally {
+        $kmLockH.Dispose()
+    }
+    Assert-True (Test-Path -LiteralPath (Join-Path $kmGame 'BepInEx\plugins\LockKeptMod\LockKeptMod.dll') -PathType Leaf) 'Test 5: Install still succeeds when a kept map is locked'
+    Assert-Equal 'good-map' ([System.IO.File]::ReadAllText((Join-Path $kmGame 'BepInEx\plugins\LockKeptMod\maps\good.nomapz'))) 'Test 5: Unlocked kept map is restored'
+    Assert-True (Test-Path -LiteralPath $kmLockedFile -PathType Leaf) 'Test 5: Locked kept map stays in kept-maps'
+    Assert-True ($kmLockInst.KeptMaps.Warning -match 'locked\.nomapz') 'Test 5: Warning names locked kept map'
+
+    # Test 6: Failed install leaves kept-maps unchanged
+    $kmFailKept = Join-Path $script:LocalDir 'kept-maps\FailInstMod\20260106-000000-000\maps'
+    New-Item -ItemType Directory -Path $kmFailKept -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $kmFailKept 'stay.nomapz') -Content 'must-stay'
+    $kmFailRec = [pscustomobject]@{
+        Id = 'FailInstMod'; DisplayName = 'FailInstMod'; Type = 'plugin'; Extends = $null
+        LatestStable = [pscustomobject]@{ fileName = 'FailInstMod.unsupported'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://example/FailInstMod.unsupported' }
+        LatestAny = $null
+    }
+    $kmBadAsset = Join-Path $tempRoot 'FailInstMod.unsupported'
+    Write-Utf8NoBom -Path $kmBadAsset -Content 'bad'
+    $kmFailThrew = $false
+    try {
+        Install-NomnomMod -NomnomRecord $kmFailRec -GameDir $kmGame -DownloadOverridePath $kmBadAsset -SkipProcessCheck | Out-Null
+    } catch { $kmFailThrew = $true }
+    Assert-True $kmFailThrew 'Test 6: Unsupported asset install fails'
+    Assert-True (Test-Path -LiteralPath (Join-Path $kmFailKept 'stay.nomapz') -PathType Leaf) 'Test 6: Failed install leaves kept-maps untouched'
+
+    # Test 7: Another mod's kept maps are never touched
+    Assert-Equal 'other-mod-map' ([System.IO.File]::ReadAllText((Join-Path $kmOtherKept 'untouched.nomapz'))) 'Test 7: Other mod kept maps are never touched'
 
     Write-Host ''
     Write-Host ("=== Test Summary: {0} passed, {1} failed ===" -f $passed, $failed) -ForegroundColor $(if ($failed -eq 0) { 'Green' } else { 'Red' })

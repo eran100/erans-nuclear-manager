@@ -36,7 +36,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # ============================================================================
 # Paths & Constants
 # ============================================================================
-$script:ToolVersion = '1.0.0'
+$script:ToolVersion = '1.1.4'
 $script:ToolDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:ConfigPath = Join-Path $script:ToolDir 'config.json'
 $script:LocalDir = Join-Path $script:ToolDir 'local'
@@ -147,6 +147,21 @@ function Write-AppLog {
         $line = "[{0}] [{1}] {2}" -f (Get-Date -Format 'HH:mm:ss'), $Level, $Message
         Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
     } catch { }
+}
+
+function Test-IsGameRunning {
+    return ($null -ne (Get-Process -Name 'NuclearOption' -ErrorAction SilentlyContinue))
+}
+
+function Assert-GameNotRunning {
+    param(
+        [string]$Action = 'modifying mods',
+        [switch]$SkipProcessCheck
+    )
+    if ($SkipProcessCheck) { return }
+    if (Test-IsGameRunning) {
+        throw "Close Nuclear Option before $Action."
+    }
 }
 
 function Test-GameDirectory {
@@ -982,13 +997,17 @@ function Get-PluginDllMetadata {
 function Test-CustomBuildMismatch {
     param(
         [string]$MetaVersion = '',
-        $DllMeta = $null
+        $DllMeta = $null,
+        [string]$FileName = '',
+        [string]$DownloadUrl = ''
     )
     if ($null -eq $DllMeta) {
         return [pscustomobject]@{
-            IsCustomBuild    = $false
-            EffectiveVersion = $MetaVersion
-            Reason           = ''
+            IsCustomBuild         = $false
+            EffectiveVersion      = $MetaVersion
+            Reason                = ''
+            HasVersionMismatch    = $false
+            VersionMismatchReason = ''
         }
     }
 
@@ -1049,10 +1068,30 @@ function Test-CustomBuildMismatch {
         $reasonText = "DLL reports $dllLabel$prodPart vs meta.json $metaStr"
     }
 
+    # Check for mislabelled older DLL: DLL is older than meta.json AND meta.json's own fileName or downloadUrl agrees with DLL, not meta.json
+    $hasVersionMismatch = $false
+    $versionMismatchReason = ''
+    if (-not $isCustom -and -not [string]::IsNullOrWhiteSpace($bepVer) -and (Compare-ModVersion -VersionA $bepVer -VersionB $metaStr) -lt 0) {
+        $urlOnlyVer = Get-VersionFromUrlOrFileName -Url $DownloadUrl
+        $fileOnlyVer = Get-VersionFromUrlOrFileName -FileName $FileName
+        $matchedVer = ''
+        if (-not [string]::IsNullOrWhiteSpace($urlOnlyVer) -and (Compare-ModVersion -VersionA $urlOnlyVer -VersionB $bepVer) -eq 0 -and (Compare-ModVersion -VersionA $urlOnlyVer -VersionB $metaStr) -ne 0) {
+            $matchedVer = $urlOnlyVer
+        } elseif (-not [string]::IsNullOrWhiteSpace($fileOnlyVer) -and (Compare-ModVersion -VersionA $fileOnlyVer -VersionB $bepVer) -eq 0 -and (Compare-ModVersion -VersionA $fileOnlyVer -VersionB $metaStr) -ne 0) {
+            $matchedVer = $fileOnlyVer
+        }
+        if (-not [string]::IsNullOrWhiteSpace($matchedVer)) {
+            $hasVersionMismatch = $true
+            $versionMismatchReason = "meta.json claims $metaStr, but its file/URL ($matchedVer) and installed DLL ($bepVer) are actually $bepVer"
+        }
+    }
+
     return [pscustomobject]@{
-        IsCustomBuild    = $isCustom
-        EffectiveVersion = $effectiveVer
-        Reason           = $reasonText
+        IsCustomBuild         = $isCustom
+        EffectiveVersion      = $effectiveVer
+        Reason                = $reasonText
+        HasVersionMismatch    = $hasVersionMismatch
+        VersionMismatchReason = $versionMismatchReason
     }
 }
 
@@ -1132,21 +1171,23 @@ function Get-InstalledMods {
                     if ($modType -ne 'addon' -and $target.Location -ne 'enabled-addon') {
                         $dllMeta = Get-PluginDllMetadata -FolderPath $dir.FullName -ModId $id -GameDir $GameDir
                     }
-                    $customCheck = Test-CustomBuildMismatch -MetaVersion $version -DllMeta $dllMeta
+                    $customCheck = Test-CustomBuildMismatch -MetaVersion $version -DllMeta $dllMeta -FileName $fileName -DownloadUrl $dlUrl
 
                     $nommMods += [pscustomobject]@{
-                        Source             = 'NOMM'
-                        Id                 = $id
-                        FolderName         = $dir.Name
-                        FolderPath         = $dir.FullName
-                        MetaPath           = $metaPath
-                        Meta               = $meta
-                        Location           = $target.Location
-                        Type               = $modType
-                        Version            = $customCheck.EffectiveVersion
-                        MetaVersion        = $version
-                        IsCustomBuild      = [bool]$customCheck.IsCustomBuild
-                        CustomBuildReason  = [string]$customCheck.Reason
+                        Source                = 'NOMM'
+                        Id                    = $id
+                        FolderName            = $dir.Name
+                        FolderPath            = $dir.FullName
+                        MetaPath              = $metaPath
+                        Meta                  = $meta
+                        Location              = $target.Location
+                        Type                  = $modType
+                        Version               = $customCheck.EffectiveVersion
+                        MetaVersion           = $version
+                        IsCustomBuild         = [bool]$customCheck.IsCustomBuild
+                        CustomBuildReason     = [string]$customCheck.Reason
+                        HasVersionMismatch    = [bool]$customCheck.HasVersionMismatch
+                        VersionMismatchReason = [string]$customCheck.VersionMismatchReason
                         DllFileName        = if ($null -ne $dllMeta) { [string]$dllMeta.DllFileName } else { '' }
                         DllPluginName      = if ($null -ne $dllMeta) { [string]$dllMeta.PluginName } else { '' }
                         DllPluginVersion   = if ($null -ne $dllMeta) { [string]$dllMeta.PluginVersion } else { '' }
@@ -1285,20 +1326,24 @@ function Get-InstalledMods {
         if ($mType -ne 'addon' -and $location -ne 'enabled-addon') {
             $ghDllMeta = Get-PluginDllMetadata -FolderPath $folderPath -ModId $mName -GameDir $GameDir
         }
-        $ghCustomCheck = Test-CustomBuildMismatch -MetaVersion $ghMetaVersion -DllMeta $ghDllMeta
+        $ghFileName = [string](Get-ObjectProperty -Object $entry -Name 'installedAsset' -Default '')
+        $ghDlUrl = [string](Get-ObjectProperty -Object $entry -Name 'downloadUrl' -Default '')
+        $ghCustomCheck = Test-CustomBuildMismatch -MetaVersion $ghMetaVersion -DllMeta $ghDllMeta -FileName $ghFileName -DownloadUrl $ghDlUrl
         $ghMods += [pscustomobject]@{
-            Source             = 'GitHub'
-            Id                 = $mName
-            FolderName         = $mName
-            FolderPath         = $folderPath
-            MetaPath           = $null
-            Meta               = $null
-            Location           = $location
-            Type               = $mType
-            Version            = $ghCustomCheck.EffectiveVersion
-            MetaVersion        = $ghMetaVersion
-            IsCustomBuild      = [bool]$ghCustomCheck.IsCustomBuild
-            CustomBuildReason  = [string]$ghCustomCheck.Reason
+            Source                = 'GitHub'
+            Id                    = $mName
+            FolderName            = $mName
+            FolderPath            = $folderPath
+            MetaPath              = $null
+            Meta                  = $null
+            Location              = $location
+            Type                  = $mType
+            Version               = $ghCustomCheck.EffectiveVersion
+            MetaVersion           = $ghMetaVersion
+            IsCustomBuild         = [bool]$ghCustomCheck.IsCustomBuild
+            CustomBuildReason     = [string]$ghCustomCheck.Reason
+            HasVersionMismatch    = [bool]$ghCustomCheck.HasVersionMismatch
+            VersionMismatchReason = [string]$ghCustomCheck.VersionMismatchReason
             DllFileName        = if ($null -ne $ghDllMeta) { [string]$ghDllMeta.DllFileName } else { '' }
             DllPluginName      = if ($null -ne $ghDllMeta) { [string]$ghDllMeta.PluginName } else { '' }
             DllPluginVersion   = if ($null -ne $ghDllMeta) { [string]$ghDllMeta.PluginVersion } else { '' }
@@ -1826,11 +1871,110 @@ function Select-ReleaseAsset {
 # ============================================================================
 # Backup, Safe Extraction, Installation & Rollback
 # ============================================================================
+function Copy-ModFolderFiltered {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$DestDir,
+        [string]$ModId = '',
+        [switch]$SkipExistingCfg,
+        [switch]$ContinueOnLocked,
+        [System.Collections.Generic.List[string]]$FailedItems = $null
+    )
+    if (-not (Test-Path -LiteralPath $DestDir)) {
+        New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    }
+    $children = @(Get-ChildItem -LiteralPath $SourceDir -Force -ErrorAction SilentlyContinue)
+    foreach ($item in $children) {
+        if ($item.PSIsContainer) {
+            if ($item.Name -ieq 'addons' -and $ModId -ieq $script:BlueprinterId) { continue }
+            if ($item.Name -ieq 'maps') { continue }
+            Copy-ModFolderFiltered -SourceDir $item.FullName -DestDir (Join-Path $DestDir $item.Name) -ModId $ModId -SkipExistingCfg:$SkipExistingCfg -ContinueOnLocked:$ContinueOnLocked -FailedItems $FailedItems
+        } else {
+            if ($item.Extension -ieq '.nomapz') { continue }
+            $targetFile = Join-Path $DestDir $item.Name
+            if ($SkipExistingCfg -and $item.Extension -ieq '.cfg' -and (Test-Path -LiteralPath $targetFile -PathType Leaf)) {
+                continue
+            }
+            if ($ContinueOnLocked) {
+                try {
+                    Copy-Item -LiteralPath $item.FullName -Destination $targetFile -Force -ErrorAction Stop
+                } catch {
+                    if ($null -ne $FailedItems -and -not $FailedItems.Contains($item.Name)) { $FailedItems.Add($item.Name) }
+                }
+            } else {
+                Copy-Item -LiteralPath $item.FullName -Destination $targetFile -Force
+            }
+        }
+    }
+}
+
+function Remove-NonPreservedItems {
+    param(
+        [Parameter(Mandatory = $true)][string]$FolderPath,
+        [string]$ModId = '',
+        [switch]$KeepMetaAndBak,
+        [switch]$SingleFileMode,
+        [switch]$ContinueOnLocked,
+        [System.Collections.Generic.List[string]]$FailedItems = $null
+    )
+    if (-not (Test-Path -LiteralPath $FolderPath -PathType Container)) { return $false }
+    $hasPreserved = $false
+    $items = @(Get-ChildItem -LiteralPath $FolderPath -Force -ErrorAction SilentlyContinue)
+    foreach ($item in $items) {
+        if ($item.PSIsContainer) {
+            if ($item.Name -ieq 'addons' -and $ModId -ieq $script:BlueprinterId) { $hasPreserved = $true; continue }
+            if ($item.Name -ieq 'maps') { $hasPreserved = $true; continue }
+            if ($SingleFileMode) { $hasPreserved = $true; continue }
+            $childKept = Remove-NonPreservedItems -FolderPath $item.FullName -ModId $ModId -KeepMetaAndBak:$KeepMetaAndBak -ContinueOnLocked:$ContinueOnLocked -FailedItems $FailedItems
+            if ($childKept) {
+                $hasPreserved = $true
+            } else {
+                if ($ContinueOnLocked) {
+                    try { Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction Stop } catch {
+                        $hasPreserved = $true
+                        if ($null -ne $FailedItems -and -not $FailedItems.Contains($item.Name)) { $FailedItems.Add($item.Name) }
+                    }
+                } else {
+                    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+                }
+            }
+        } else {
+            if ($KeepMetaAndBak -and ($item.Name -ieq 'meta.json' -or $item.Name -like '*.bak*')) { $hasPreserved = $true; continue }
+            if ($item.Extension -ieq '.nomapz' -or $item.Extension -ieq '.cfg') { $hasPreserved = $true; continue }
+            if ($SingleFileMode) {
+                if ($item.Extension -in @('.dll', '.nobp')) {
+                    if ($ContinueOnLocked) {
+                        try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch {
+                            $hasPreserved = $true
+                            if ($null -ne $FailedItems -and -not $FailedItems.Contains($item.Name)) { $FailedItems.Add($item.Name) }
+                        }
+                    } else {
+                        Remove-Item -LiteralPath $item.FullName -Force
+                    }
+                } else {
+                    $hasPreserved = $true
+                }
+            } else {
+                if ($ContinueOnLocked) {
+                    try { Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop } catch {
+                        $hasPreserved = $true
+                        if ($null -ne $FailedItems -and -not $FailedItems.Contains($item.Name)) { $FailedItems.Add($item.Name) }
+                    }
+                } else {
+                    Remove-Item -LiteralPath $item.FullName -Force
+                }
+            }
+        }
+    }
+    return $hasPreserved
+}
+
 function Backup-ModFolder {
     param(
         [Parameter(Mandatory = $true)][string]$ModId,
         [Parameter(Mandatory = $true)][string]$FolderPath,
-        [int]$MaxBackups = 3
+        [int]$MaxBackups = 3,
+        $GitHubMetadata = $null
     )
     if (-not (Test-Path -LiteralPath $FolderPath)) { return $null }
     Ensure-LocalDirs
@@ -1847,51 +1991,171 @@ function Backup-ModFolder {
         $leafName = [System.IO.Path]::GetFileName($FolderPath)
         Copy-Item -LiteralPath $FolderPath -Destination (Join-Path $dest $leafName) -Force
     } else {
-        # Copy everything except Blueprinter's huge addons folder (which contains separate mods!)
-        $children = @(Get-ChildItem -LiteralPath $FolderPath -Force -ErrorAction SilentlyContinue)
-        foreach ($item in $children) {
-            if ($item.PSIsContainer -and $item.Name -ieq 'addons' -and $ModId -ieq $script:BlueprinterId) {
-                continue
-            }
-            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $dest $item.Name) -Recurse -Force
-        }
+        # Copy everything except Blueprinter's addons\ and large user maps (maps\, *.nomapz)
+        Copy-ModFolderFiltered -SourceDir $FolderPath -DestDir $dest -ModId $ModId
     }
 
-    # Prune old backups
+    if ($null -ne $GitHubMetadata) {
+        $sidecar = [ordered]@{
+            installedVersion = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedVersion' -Default '')
+            installedTag     = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedTag' -Default '')
+            installedAsset   = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'installedAsset' -Default '')
+            downloadUrl      = [string](Get-ObjectProperty -Object $GitHubMetadata -Name 'downloadUrl' -Default '')
+        }
+        Save-JsonFile -Path "$dest.json" -Object $sidecar -Depth 4
+    }
+
+    # Prune old backups (and any matching sidecar metadata .json)
     $existing = @(Get-ChildItem -LiteralPath $modBackupRoot -Directory | Sort-Object Name -Descending)
     if ($existing.Count -gt $MaxBackups) {
         for ($i = $MaxBackups; $i -lt $existing.Count; $i++) {
             Remove-Item -LiteralPath $existing[$i].FullName -Recurse -Force -ErrorAction SilentlyContinue
+            $sidecarPath = "$($existing[$i].FullName).json"
+            if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) {
+                Remove-Item -LiteralPath $sidecarPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     return $dest
+}
+
+function Assert-FilesUnlocked {
+    param(
+        [Parameter(Mandatory = $true)][string]$TargetPath,
+        [string]$ModId = '',
+        [switch]$SkipPreservedUserData,
+        [string]$Action = 'modifying this mod'
+    )
+    if (-not (Test-Path -LiteralPath $TargetPath)) { return }
+    if (Test-Path -LiteralPath $TargetPath -PathType Leaf) {
+        try {
+            $fs = [System.IO.File]::Open($TargetPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $fs.Dispose()
+        } catch {
+            $leaf = [System.IO.Path]::GetFileName($TargetPath)
+            throw "Cannot complete $Action because '$leaf' is locked by another program. Close any program using it and try again."
+        }
+        return
+    }
+    $rootFull = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
+    $prefixLen = $rootFull.Length + 1
+    $files = @(Get-ChildItem -LiteralPath $TargetPath -Recurse -File -Force -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($prefixLen)
+        $parts = @($rel -split '[\\/]')
+        if ($ModId -ieq $script:BlueprinterId -and $parts.Count -gt 1 -and $parts[0] -ieq 'addons') { continue }
+        if ($SkipPreservedUserData) {
+            if ($parts.Count -gt 1 -and ($parts[0..($parts.Count - 2)] -contains 'maps')) { continue }
+            if ($f.Extension -ieq '.nomapz' -or $f.Extension -ieq '.cfg') { continue }
+        }
+        try {
+            $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $fs.Dispose()
+        } catch {
+            throw "Cannot complete $Action because '$rel' is locked by another program. Close any program using it and try again."
+        }
+    }
 }
 
 function Restore-ModBackup {
     param(
         [Parameter(Mandatory = $true)][string]$ModId,
         [Parameter(Mandatory = $true)][string]$BackupPath,
-        [Parameter(Mandatory = $true)][string]$TargetFolder
+        [Parameter(Mandatory = $true)][string]$TargetFolder,
+        [switch]$ContinueOnLocked,
+        [System.Collections.Generic.List[string]]$FailedItems = $null
     )
     if (-not (Test-Path -LiteralPath $BackupPath -PathType Container)) {
         throw "Backup folder not found: $BackupPath"
     }
+
+    if (-not $ContinueOnLocked) {
+        Assert-FilesUnlocked -TargetPath $TargetFolder -ModId $ModId -SkipPreservedUserData -Action 'rollback'
+    }
+
+    # Single-file local mod rollback (loose .dll / .nobp)
+    if (Test-Path -LiteralPath $TargetFolder -PathType Leaf) {
+        $targetLeafName = [System.IO.Path]::GetFileName($TargetFolder)
+        $bakItems = @(Get-ChildItem -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue)
+        if ($bakItems.Count -ne 1 -or $bakItems[0].PSIsContainer -or $bakItems[0].Name -ine $targetLeafName) {
+            throw "Backup '$BackupPath' must contain exactly one file named '$targetLeafName' to restore this single-file mod."
+        }
+        $parentDir = Split-Path -Parent $TargetFolder
+        $tmpRestore = Join-Path $parentDir (".{0}.restore-{1}.tmp" -f $targetLeafName, [guid]::NewGuid().ToString('N'))
+        try {
+            Copy-Item -LiteralPath $bakItems[0].FullName -Destination $tmpRestore -Force -ErrorAction Stop
+            [System.IO.File]::Replace($tmpRestore, $TargetFolder, [NullString]::Value)
+        } catch {
+            if (Test-Path -LiteralPath $tmpRestore -PathType Leaf) {
+                Remove-Item -LiteralPath $tmpRestore -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
+        return
+    }
+
     if (-not (Test-Path -LiteralPath $TargetFolder)) {
         New-Item -ItemType Directory -Path $TargetFolder -Force | Out-Null
     }
 
-    # Clean current mod files except Blueprinter addons\
-    $current = @(Get-ChildItem -LiteralPath $TargetFolder -Force -ErrorAction SilentlyContinue)
-    foreach ($item in $current) {
-        if ($item.PSIsContainer -and $item.Name -ieq 'addons' -and $ModId -ieq $script:BlueprinterId) {
-            continue
+    # Clean current mod files except Blueprinter addons\, maps\, *.nomapz, and *.cfg
+    Remove-NonPreservedItems -FolderPath $TargetFolder -ModId $ModId -ContinueOnLocked:$ContinueOnLocked -FailedItems $FailedItems | Out-Null
+
+    # Restore backup without clobbering existing edited *.cfg or maps\
+    Copy-ModFolderFiltered -SourceDir $BackupPath -DestDir $TargetFolder -ModId $ModId -SkipExistingCfg -ContinueOnLocked:$ContinueOnLocked -FailedItems $FailedItems
+}
+
+function Invoke-ModRollback {
+    param(
+        [Parameter(Mandatory = $true)]$Mod,
+        [Parameter(Mandatory = $true)][string]$BackupPath,
+        [Parameter(Mandatory = $true)]$Config,
+        [string]$GameDir = '',
+        [switch]$SkipProcessCheck
+    )
+    Assert-GameNotRunning -Action 'rolling back mods' -SkipProcessCheck:$SkipProcessCheck
+    Restore-ModBackup -ModId $Mod.Id -BackupPath $BackupPath -TargetFolder $Mod.FolderPath
+
+    $warning = ''
+    $modSource = [string](Get-ObjectProperty -Object $Mod -Name 'Source' -Default '')
+    if ($modSource -eq 'GitHub') {
+        $ghEntry = @($Config.githubMods | Where-Object { $_ -and $_.name -ieq $Mod.Id }) | Select-Object -First 1
+        if ($null -ne $ghEntry) {
+            $sidecarPath = "$BackupPath.json"
+            $sidecar = if (Test-Path -LiteralPath $sidecarPath -PathType Leaf) { Read-JsonFile -Path $sidecarPath } else { $null }
+            if ($null -ne $sidecar) {
+                $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedVersion' -Value ([string](Get-ObjectProperty -Object $sidecar -Name 'installedVersion' -Default '')) -Force
+                $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedTag' -Value ([string](Get-ObjectProperty -Object $sidecar -Name 'installedTag' -Default '')) -Force
+                $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedAsset' -Value ([string](Get-ObjectProperty -Object $sidecar -Name 'installedAsset' -Default '')) -Force
+                $ghEntry | Add-Member -MemberType NoteProperty -Name 'downloadUrl' -Value ([string](Get-ObjectProperty -Object $sidecar -Name 'downloadUrl' -Default '')) -Force
+                Save-Config -Config $Config
+            } else {
+                $dllMeta = Get-PluginDllMetadata -FolderPath $Mod.FolderPath -ModId $Mod.Id -GameDir $GameDir
+                if ($null -ne $dllMeta -and -not [string]::IsNullOrWhiteSpace($dllMeta.PluginVersion)) {
+                    $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedVersion' -Value ([string]$dllMeta.PluginVersion) -Force
+                    $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedTag' -Value '' -Force
+                    $ghEntry | Add-Member -MemberType NoteProperty -Name 'installedAsset' -Value '' -Force
+                    $ghEntry | Add-Member -MemberType NoteProperty -Name 'downloadUrl' -Value '' -Force
+                    Save-Config -Config $Config
+                } else {
+                    $warning = "Restored files for '$($Mod.Id)', but its version is unknown (older backup without metadata and no readable plugin DLL). Config entry was left unchanged."
+                }
+            }
         }
-        Remove-Item -LiteralPath $item.FullName -Recurse -Force
     }
 
-    $backupItems = @(Get-ChildItem -LiteralPath $BackupPath -Force -ErrorAction SilentlyContinue)
-    foreach ($item in $backupItems) {
-        Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $TargetFolder $item.Name) -Recurse -Force
+    $keptMapsRes = $null
+    if (Test-Path -LiteralPath $Mod.FolderPath -PathType Container) {
+        $keptMapsRes = Restore-KeptMaps -ModId $Mod.Id -TargetFolder $Mod.FolderPath
+        if ($null -ne $keptMapsRes -and -not [string]::IsNullOrWhiteSpace($keptMapsRes.Warning)) {
+            $warning = if ([string]::IsNullOrWhiteSpace($warning)) { $keptMapsRes.Warning } else { "$warning $($keptMapsRes.Warning)" }
+        }
+    }
+
+    return [pscustomobject]@{
+        Id       = $Mod.Id
+        Warning  = $warning
+        KeptMaps = $keptMapsRes
     }
 }
 
@@ -1902,20 +2166,7 @@ function Clear-ModPayload {
         [switch]$SingleFileMode
     )
     if (-not (Test-Path -LiteralPath $TargetFolder)) { return }
-    $items = @(Get-ChildItem -LiteralPath $TargetFolder -Force -ErrorAction SilentlyContinue)
-    foreach ($item in $items) {
-        if (-not $item.PSIsContainer -and $item.Name -ieq 'meta.json') { continue }
-        if ($item.PSIsContainer -and $item.Name -ieq 'addons' -and $ModId -ieq $script:BlueprinterId) { continue }
-        if (-not $item.PSIsContainer -and $item.Name -like '*.bak*') { continue }
-
-        if ($SingleFileMode) {
-            if (-not $item.PSIsContainer -and $item.Extension -in @('.dll', '.nobp')) {
-                Remove-Item -LiteralPath $item.FullName -Force
-            }
-        } else {
-            Remove-Item -LiteralPath $item.FullName -Recurse -Force
-        }
-    }
+    Remove-NonPreservedItems -FolderPath $TargetFolder -ModId $ModId -KeepMetaAndBak -SingleFileMode:$SingleFileMode | Out-Null
 }
 
 function Install-ModAsset {
@@ -1923,7 +2174,9 @@ function Install-ModAsset {
         [Parameter(Mandatory = $true)][string]$AssetPath,
         [Parameter(Mandatory = $true)][string]$AssetFileName,
         [Parameter(Mandatory = $true)][string]$TargetFolder,
-        [string]$ModId = ''
+        [string]$ModId = '',
+        [string]$BackupPath = '',
+        [System.Collections.Generic.List[string]]$Notices = $null
     )
     if (-not (Test-Path -LiteralPath $TargetFolder)) {
         New-Item -ItemType Directory -Path $TargetFolder -Force | Out-Null
@@ -1932,14 +2185,31 @@ function Install-ModAsset {
     $ext = [System.IO.Path]::GetExtension($AssetFileName).ToLowerInvariant()
 
     if ($ext -in @('.dll', '.nobp')) {
-        Clear-ModPayload -TargetFolder $TargetFolder -ModId $ModId -SingleFileMode
-        Copy-Item -LiteralPath $AssetPath -Destination (Join-Path $TargetFolder $AssetFileName) -Force
-        return $hash
+        $cleared = $false
+        try {
+            $cleared = $true
+            Clear-ModPayload -TargetFolder $TargetFolder -ModId $ModId -SingleFileMode
+            Copy-Item -LiteralPath $AssetPath -Destination (Join-Path $TargetFolder $AssetFileName) -Force
+            return $hash
+        } catch {
+            $origErr = $_.Exception.Message
+            if ($cleared -and -not [string]::IsNullOrWhiteSpace($BackupPath) -and (Test-Path -LiteralPath $BackupPath -PathType Container)) {
+                $restoreFailed = New-Object System.Collections.Generic.List[string]
+                try { Restore-ModBackup -ModId $ModId -BackupPath $BackupPath -TargetFolder $TargetFolder -ContinueOnLocked -FailedItems $restoreFailed } catch { }
+                if ($restoreFailed.Count -gt 0) {
+                    $failedStr = ($restoreFailed -join ', ')
+                    if ($null -ne $Notices) { $Notices.Add("Could not restore locked item(s): $failedStr") }
+                    throw "$origErr (Previous version restored except locked item(s): $failedStr)"
+                }
+            }
+            throw
+        }
     }
 
     if ($ext -eq '.zip') {
         $existingUsesNestedBepInEx = Test-Path -LiteralPath (Join-Path $TargetFolder 'BepInEx') -PathType Container
         $zip = [System.IO.Compression.ZipFile]::OpenRead($AssetPath)
+        $cleared = $false
         try {
             $fileEntries = @($zip.Entries | Where-Object { -not [string]::IsNullOrEmpty($_.Name) })
             $normalized = @()
@@ -1984,6 +2254,7 @@ function Install-ModAsset {
                 }
             }
 
+            $cleared = $true
             Clear-ModPayload -TargetFolder $TargetFolder -ModId $ModId
             foreach ($item in $normalized) {
                 $rel = $item.NormPath
@@ -2008,12 +2279,46 @@ function Install-ModAsset {
                 if (-not $fullDest.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
                     continue
                 }
+                # Never overwrite existing user map files
+                if ([System.IO.Path]::GetExtension($destPath) -ieq '.nomapz' -and (Test-Path -LiteralPath $destPath -PathType Leaf)) {
+                    continue
+                }
+                # Preserve existing *.cfg; if package has a different cfg, save beside it as <name>.cfg.new
+                if ([System.IO.Path]::GetExtension($destPath) -ieq '.cfg' -and (Test-Path -LiteralPath $destPath -PathType Leaf)) {
+                    $tmpCfg = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-cfg-" + [guid]::NewGuid().ToString('N') + '.cfg')
+                    try {
+                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry, $tmpCfg, $true)
+                        $oldHash = Get-Sha256HashString -FilePath $destPath
+                        $newHash = Get-Sha256HashString -FilePath $tmpCfg
+                        if ($oldHash -ne $newHash) {
+                            $newCfgPath = "$destPath.new"
+                            Copy-Item -LiteralPath $tmpCfg -Destination $newCfgPath -Force
+                            $msg = "Preserved existing '$rel'; saved new package config as '$rel.new'."
+                            if ($null -ne $Notices) { $Notices.Add($msg) }
+                        }
+                    } finally {
+                        if (Test-Path -LiteralPath $tmpCfg) { Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue }
+                    }
+                    continue
+                }
                 $destParent = Split-Path -Parent $destPath
                 if (-not (Test-Path -LiteralPath $destParent)) {
                     New-Item -ItemType Directory -Path $destParent -Force | Out-Null
                 }
                 [System.IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry, $destPath, $true)
             }
+        } catch {
+            $origErr = $_.Exception.Message
+            if ($cleared -and -not [string]::IsNullOrWhiteSpace($BackupPath) -and (Test-Path -LiteralPath $BackupPath -PathType Container)) {
+                $restoreFailed = New-Object System.Collections.Generic.List[string]
+                try { Restore-ModBackup -ModId $ModId -BackupPath $BackupPath -TargetFolder $TargetFolder -ContinueOnLocked -FailedItems $restoreFailed } catch { }
+                if ($restoreFailed.Count -gt 0) {
+                    $failedStr = ($restoreFailed -join ', ')
+                    if ($null -ne $Notices) { $Notices.Add("Could not restore locked item(s): $failedStr") }
+                    throw "$origErr (Previous version restored except locked item(s): $failedStr)"
+                }
+            }
+            throw
         } finally {
             $zip.Dispose()
         }
@@ -2091,13 +2396,18 @@ function Invoke-NommHandoff {
         [Parameter(Mandatory = $true)][string]$GameDir,
         [Parameter(Mandatory = $true)]$Config,
         [int]$MaxBackups = 3,
-        [string]$DownloadOverridePath = ''
+        [string]$DownloadOverridePath = '',
+        [switch]$SkipProcessCheck
     )
+    Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
     $pluginsDir = Join-Path $GameDir 'BepInEx\plugins'
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
     $isAddon = ($NomnomRecord.Type -eq 'addon') -or ($null -ne $NomnomRecord.Extends -and $NomnomRecord.Extends.id -ieq $script:BlueprinterId)
     $targetRoot = if ($isAddon) { $addonsDir } else { $pluginsDir }
     $targetFolder = Join-Path $targetRoot $NomnomRecord.Id
+    if (Test-Path -LiteralPath $targetFolder) {
+        Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
+    }
 
     $nomnomArt = if ($GitHubMod.IncludePrereleases -and $null -ne $NomnomRecord.LatestAny) {
         $NomnomRecord.LatestAny
@@ -2108,8 +2418,9 @@ function Invoke-NommHandoff {
     }
 
     # Backup existing GitHub-only folder
+    $handoffBackup = ''
     if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
-        Backup-ModFolder -ModId $GitHubMod.Id -FolderPath $GitHubMod.FolderPath -MaxBackups $MaxBackups | Out-Null
+        $handoffBackup = [string](Backup-ModFolder -ModId $GitHubMod.Id -FolderPath $GitHubMod.FolderPath -MaxBackups $MaxBackups -GitHubMetadata (Get-ObjectProperty -Object $GitHubMod -Name 'ConfigEntry' -Default $null))
     }
 
     # Move/rename folder to official NOMM path if different
@@ -2156,7 +2467,8 @@ function Invoke-NommHandoff {
             Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile
         }
         try {
-            $finalHash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id
+            Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
+            $finalHash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id -BackupPath $handoffBackup
         } finally {
             if ($cleanupTmp -and (Test-Path -LiteralPath $tmpFile)) {
                 Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
@@ -2285,7 +2597,10 @@ function Install-NomnomMod {
         [Parameter(Mandatory = $true)][string]$GameDir,
         [bool]$IncludePrereleases = $false,
         [scriptblock]$ProgressCallback = $null,
-        [string]$DownloadOverridePath = ''
+        [string]$DownloadOverridePath = '',
+        [int]$MaxBackups = 3,
+        $GitHubMetadata = $null,
+        [switch]$SkipProcessCheck
     )
     $art = if ($IncludePrereleases -and $null -ne $NomnomRecord.LatestAny) {
         $NomnomRecord.LatestAny
@@ -2318,6 +2633,9 @@ function Install-NomnomMod {
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
     $targetRoot = if ($isAddon) { $addonsDir } else { $pluginsDir }
     $targetFolder = Join-Path $targetRoot $NomnomRecord.Id
+    if (Test-Path -LiteralPath $targetFolder) {
+        Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
+    }
 
     $tmpFile = $DownloadOverridePath
     $cleanupTmp = $false
@@ -2334,7 +2652,15 @@ function Install-NomnomMod {
         if ($null -ne $ProgressCallback) {
             & $ProgressCallback ("Installing {0}..." -f $NomnomRecord.DisplayName) 2 3 $NomnomRecord.Id
         }
-        $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id
+        $backupPath = ''
+        if (Test-Path -LiteralPath $targetFolder) {
+            Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
+            $backupPath = [string](Backup-ModFolder -ModId $NomnomRecord.Id -FolderPath $targetFolder -MaxBackups $MaxBackups -GitHubMetadata $GitHubMetadata)
+            if ([string]::IsNullOrWhiteSpace($backupPath)) {
+                throw "Failed to create backup before overwriting '$($NomnomRecord.Id)'."
+            }
+        }
+        $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id -BackupPath $backupPath
 
         if ($null -ne $ProgressCallback) {
             & $ProgressCallback 'Writing meta.json...' 3 3 $NomnomRecord.Id
@@ -2355,6 +2681,7 @@ function Install-NomnomMod {
             -Dependencies $deps `
             -Incompatibilities $incomp
         Write-Utf8NoBom -Path (Join-Path $targetFolder 'meta.json') -Content $metaJson
+        $keptMapsRes = Restore-KeptMaps -ModId $NomnomRecord.Id -TargetFolder $targetFolder
 
         return [pscustomobject]@{
             Id           = $NomnomRecord.Id
@@ -2362,6 +2689,8 @@ function Install-NomnomMod {
             Version      = [string]$art.version
             Location     = if ($isAddon) { 'enabled-addon' } else { 'enabled-plugin' }
             TargetFolder = $targetFolder
+            BackupPath   = $backupPath
+            KeptMaps     = $keptMapsRes
         }
     } finally {
         if ($cleanupTmp -and (Test-Path -LiteralPath $tmpFile)) {
@@ -2450,6 +2779,193 @@ function Set-ModEnabledState {
     }
 }
 
+function Restore-KeptMaps {
+    param(
+        [Parameter(Mandatory = $true)][string]$ModId,
+        [Parameter(Mandatory = $true)][string]$TargetFolder
+    )
+    $restoredList = New-Object System.Collections.Generic.List[string]
+    $leftBehindList = New-Object System.Collections.Generic.List[object]
+    $modKeptRoot = ''
+    try {
+        if ([string]::IsNullOrWhiteSpace($ModId) -or [string]::IsNullOrWhiteSpace($TargetFolder)) {
+            return [pscustomobject]@{ Restored = @(); LeftBehind = @(); KeptPath = ''; Message = ''; Warning = '' }
+        }
+        if (-not (Test-Path -LiteralPath $TargetFolder -PathType Container)) {
+            return [pscustomobject]@{ Restored = @(); LeftBehind = @(); KeptPath = ''; Message = ''; Warning = '' }
+        }
+        $safeId = Get-SafeFileName -Name $ModId
+        $modKeptRoot = Join-Path (Join-Path $script:LocalDir 'kept-maps') $safeId
+        if (-not (Test-Path -LiteralPath $modKeptRoot -PathType Container)) {
+            return [pscustomobject]@{ Restored = @(); LeftBehind = @(); KeptPath = ''; Message = ''; Warning = '' }
+        }
+
+        $stamps = @(Get-ChildItem -LiteralPath $modKeptRoot -Directory -Force -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+        foreach ($stampDir in $stamps) {
+            $stampFull = [System.IO.Path]::GetFullPath($stampDir.FullName).TrimEnd('\')
+            $prefixLen = $stampFull.Length + 1
+            $files = @(Get-ChildItem -LiteralPath $stampDir.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName)
+            foreach ($f in $files) {
+                $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($prefixLen)
+                $destPath = Join-Path $TargetFolder $rel
+                if ([System.IO.File]::Exists($destPath) -or (Test-Path -LiteralPath $destPath)) {
+                    $leftBehindList.Add([pscustomobject]@{
+                        Name         = $f.Name
+                        RelativePath = $rel
+                        Reason       = 'already exists in mod folder'
+                        KeptFilePath = $f.FullName
+                    })
+                    continue
+                }
+                try {
+                    $destParent = Split-Path -Parent $destPath
+                    if (-not [string]::IsNullOrWhiteSpace($destParent) -and -not (Test-Path -LiteralPath $destParent -PathType Container)) {
+                        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                    }
+                    [System.IO.File]::Move($f.FullName, $destPath)
+                    $restoredList.Add($f.Name)
+                } catch {
+                    $leftBehindList.Add([pscustomobject]@{
+                        Name         = $f.Name
+                        RelativePath = $rel
+                        Reason       = $_.Exception.Message
+                        KeptFilePath = $f.FullName
+                    })
+                }
+            }
+        }
+
+        # Remove ONLY empty folders inside kept-maps\<mod> (never delete any file)
+        $subDirs = @(Get-ChildItem -LiteralPath $modKeptRoot -Recurse -Directory -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)
+        foreach ($d in $subDirs) {
+            try {
+                if (@(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                    Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
+                }
+            } catch { }
+        }
+        try {
+            if (@(Get-ChildItem -LiteralPath $modKeptRoot -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                Remove-Item -LiteralPath $modKeptRoot -Force -ErrorAction SilentlyContinue
+            }
+        } catch { }
+    } catch {
+        # Never throw from Restore-KeptMaps
+    }
+
+    $msg = ''
+    if ($restoredList.Count -gt 0) {
+        $noun = if ($restoredList.Count -eq 1) { 'map' } else { 'maps' }
+        $msg = "Put back $($restoredList.Count) ${noun}: $($restoredList -join ', ')."
+        Write-AppLog -Message ("[$ModId] $msg")
+    }
+    $warn = ''
+    if ($leftBehindList.Count -gt 0) {
+        $parts = @($leftBehindList | ForEach-Object { "$($_.Name) ($($_.Reason))" })
+        $warn = "Left $($leftBehindList.Count) kept file(s) in ${modKeptRoot}: $($parts -join '; ')."
+        Write-AppLog -Level 'WARN' -Message ("[$ModId] $warn")
+    }
+
+    return [pscustomobject]@{
+        Restored   = [object[]]$restoredList.ToArray()
+        LeftBehind = [object[]]$leftBehindList.ToArray()
+        KeptPath   = $modKeptRoot
+        Message    = $msg
+        Warning    = $warn
+    }
+}
+
+function Move-ModMapsToKeptFolder {
+    param(
+        [Parameter(Mandatory = $true)][string]$ModId,
+        [Parameter(Mandatory = $true)][string]$FolderPath
+    )
+    if (-not (Test-Path -LiteralPath $FolderPath -PathType Container)) { return $null }
+    $rootFull = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\')
+    $rootPrefixLen = $rootFull.Length + 1
+
+    # Collect top-most maps\ directories and any *.nomapz files outside them
+    $mapDirs = @(Get-ChildItem -LiteralPath $FolderPath -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq 'maps' } | Sort-Object { $_.FullName.Length })
+    $selectedDirs = New-Object System.Collections.Generic.List[object]
+    foreach ($d in $mapDirs) {
+        $dFull = [System.IO.Path]::GetFullPath($d.FullName)
+        $isNested = $false
+        foreach ($p in $selectedDirs) {
+            if ($dFull.StartsWith(([System.IO.Path]::GetFullPath($p.FullName).TrimEnd('\') + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isNested = $true
+                break
+            }
+        }
+        if (-not $isNested) { $selectedDirs.Add($d) }
+    }
+
+    $looseMaps = New-Object System.Collections.Generic.List[object]
+    $allNomapz = @(Get-ChildItem -LiteralPath $FolderPath -Recurse -File -Filter '*.nomapz' -Force -ErrorAction SilentlyContinue)
+    foreach ($f in $allNomapz) {
+        $fFull = [System.IO.Path]::GetFullPath($f.FullName)
+        $underDir = $false
+        foreach ($p in $selectedDirs) {
+            if ($fFull.StartsWith(([System.IO.Path]::GetFullPath($p.FullName).TrimEnd('\') + '\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                $underDir = $true
+                break
+            }
+        }
+        if (-not $underDir) { $looseMaps.Add($f) }
+    }
+
+    if ($selectedDirs.Count -eq 0 -and $looseMaps.Count -eq 0) { return $null }
+
+    Ensure-LocalDirs
+    $safeId = Get-SafeFileName -Name $ModId
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $keptRoot = Join-Path (Join-Path (Join-Path $script:LocalDir 'kept-maps') $safeId) $stamp
+    New-Item -ItemType Directory -Path $keptRoot -Force | Out-Null
+
+    $moved = New-Object System.Collections.Generic.List[object]
+    try {
+        foreach ($d in $selectedDirs) {
+            $rel = [System.IO.Path]::GetFullPath($d.FullName).Substring($rootPrefixLen)
+            $dest = Join-Path $keptRoot $rel
+            $destParent = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $destParent)) {
+                New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+            }
+            Move-Item -LiteralPath $d.FullName -Destination $dest -ErrorAction Stop
+            $moved.Add([pscustomobject]@{ Source = $d.FullName; Dest = $dest })
+        }
+        foreach ($f in $looseMaps) {
+            $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($rootPrefixLen)
+            $dest = Join-Path $keptRoot $rel
+            $destParent = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $destParent)) {
+                New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+            }
+            Move-Item -LiteralPath $f.FullName -Destination $dest -ErrorAction Stop
+            $moved.Add([pscustomobject]@{ Source = $f.FullName; Dest = $dest })
+        }
+        return $keptRoot
+    } catch {
+        # Roll back any already-moved items so the mod stays unchanged
+        for ($i = $moved.Count - 1; $i -ge 0; $i--) {
+            try {
+                if (Test-Path -LiteralPath $moved[$i].Dest) {
+                    $srcParent = Split-Path -Parent $moved[$i].Source
+                    if (-not (Test-Path -LiteralPath $srcParent)) {
+                        New-Item -ItemType Directory -Path $srcParent -Force | Out-Null
+                    }
+                    Move-Item -LiteralPath $moved[$i].Dest -Destination $moved[$i].Source -Force -ErrorAction SilentlyContinue
+                }
+            } catch { }
+        }
+        try {
+            if (Test-Path -LiteralPath $keptRoot) {
+                Remove-Item -LiteralPath $keptRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } catch { }
+        throw "Could not safely move custom maps out of '$ModId' before uninstalling ($($_.Exception.Message)). Mod was left unchanged."
+    }
+}
+
 function Remove-InstalledMod {
     param(
         [Parameter(Mandatory = $true)]$Mod,
@@ -2474,9 +2990,33 @@ function Remove-InstalledMod {
     }
 
     $backupPath = $null
+    $keptMapsPath = $null
     if (Test-Path -LiteralPath $Mod.FolderPath) {
-        $backupPath = Backup-ModFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath -MaxBackups $Config.maxBackupsPerMod
-        Remove-Item -LiteralPath $Mod.FolderPath -Recurse -Force
+        Assert-FilesUnlocked -TargetPath $Mod.FolderPath -ModId $Mod.Id -Action 'uninstall'
+        $keptMapsPath = Move-ModMapsToKeptFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath
+        try {
+            $ghMeta = if ($Mod.Source -eq 'GitHub') { Get-ObjectProperty -Object $Mod -Name 'ConfigEntry' -Default $null } else { $null }
+            $backupPath = Backup-ModFolder -ModId $Mod.Id -FolderPath $Mod.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $ghMeta
+            Remove-Item -LiteralPath $Mod.FolderPath -Recurse -Force
+        } catch {
+            $uninstErr = $_.Exception.Message
+            if (-not [string]::IsNullOrWhiteSpace($keptMapsPath) -and (Test-Path -LiteralPath $keptMapsPath -PathType Container)) {
+                $putBackOk = $false
+                if (Test-Path -LiteralPath $Mod.FolderPath -PathType Container) {
+                    try {
+                        foreach ($ki in @(Get-ChildItem -LiteralPath $keptMapsPath -Force -ErrorAction Stop)) {
+                            Move-Item -LiteralPath $ki.FullName -Destination (Join-Path $Mod.FolderPath $ki.Name) -Force -ErrorAction Stop
+                        }
+                        Remove-Item -LiteralPath $keptMapsPath -Recurse -Force -ErrorAction SilentlyContinue
+                        $putBackOk = $true
+                    } catch { $putBackOk = $false }
+                }
+                if (-not $putBackOk) {
+                    throw "$uninstErr (Your custom maps are safe in: $keptMapsPath)"
+                }
+            }
+            throw
+        }
     }
 
     $Config.pinnedMods = @($Config.pinnedMods | Where-Object { $_ -and $_ -ine $Mod.Id })
@@ -2486,19 +3026,193 @@ function Remove-InstalledMod {
     Save-Config -Config $Config
 
     return [pscustomobject]@{
-        Id         = $Mod.Id
-        BackupPath = $backupPath
+        Id           = $Mod.Id
+        BackupPath   = $backupPath
+        KeptMapsPath = $keptMapsPath
     }
 }
 
 # ============================================================================
 # Mod Pack Export, Preview Planning, and Apply
 # ============================================================================
+function Write-ModPackLog {
+    param(
+        [Parameter(Mandatory = $true)][ValidateSet('export', 'import')][string]$Action,
+        [string]$PackName = '',
+        [object[]]$Entries = @()
+    )
+    try {
+        Ensure-LocalDirs
+        $logFile = Join-Path $script:LogsDir 'modpack.log'
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        $safePack = if ([string]::IsNullOrWhiteSpace($PackName)) { "(unnamed-$Action)" } else { $PackName.Trim() }
+        $header = "[$stamp] MODPACK $($Action.ToUpperInvariant()) pack='$safePack' mods=$(@($Entries).Count)"
+        Add-Content -LiteralPath $logFile -Value $header -Encoding UTF8
+        foreach ($e in @($Entries | Where-Object { $_ })) {
+            $mId = [string](Get-ObjectProperty -Object $e -Name 'id' -Default '')
+            $oldV = [string](Get-ObjectProperty -Object $e -Name 'oldVersion' -Default '-')
+            $newV = [string](Get-ObjectProperty -Object $e -Name 'newVersion' -Default '-')
+            $res = [string](Get-ObjectProperty -Object $e -Name 'result' -Default 'ok')
+            $line = "  - $mId | old=$oldV | new=$newV | result=$res"
+            Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
+        }
+        Write-AppLog -Message $header
+    } catch { }
+}
+
+function Assert-SupportedModPackFileName {
+    param([string]$FileName = '')
+    if (-not [string]::IsNullOrWhiteSpace($FileName) -and $FileName.Trim().EndsWith('.nommpack', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "This is a NOMM pack (.nommpack) and is not supported here. Use a .json or .zip pack exported by Eran's Nuclear Manager."
+    }
+}
+
+function Get-AssetPluginDllMetadata {
+    param(
+        [Parameter(Mandatory = $true)][string]$AssetPath,
+        [Parameter(Mandatory = $true)][string]$AssetFileName,
+        [string]$ModId = '',
+        [string]$GameDir = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($AssetPath) -or -not (Test-Path -LiteralPath $AssetPath -PathType Leaf)) {
+        return $null
+    }
+    $ext = [System.IO.Path]::GetExtension($AssetFileName).ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($ext)) {
+        $ext = [System.IO.Path]::GetExtension($AssetPath).ToLowerInvariant()
+    }
+    if ($ext -eq '.dll') {
+        return (Get-PluginDllMetadata -FolderPath $AssetPath -ModId $ModId -GameDir $GameDir)
+    }
+    if ($ext -eq '.zip') {
+        $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-inspect-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+        $zip = $null
+        try {
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($AssetPath)
+            $dllIdx = 0
+            foreach ($entry in $zip.Entries) {
+                if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+                if ([System.IO.Path]::GetExtension($entry.Name) -ine '.dll') { continue }
+                $dllIdx++
+                $safeLeaf = Get-SafeFileName -Name $entry.Name
+                $outPath = Join-Path $tmpDir $safeLeaf
+                if (Test-Path -LiteralPath $outPath) {
+                    $outPath = Join-Path $tmpDir ("{0}_{1}" -f $dllIdx, $safeLeaf)
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)
+            }
+            if ($dllIdx -eq 0) { return $null }
+            return (Get-PluginDllMetadata -FolderPath $tmpDir -ModId $ModId -GameDir $GameDir)
+        } catch {
+            return $null
+        } finally {
+            if ($null -ne $zip) { try { $zip.Dispose() } catch { } }
+            if (Test-Path -LiteralPath $tmpDir) {
+                Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    return $null
+}
+
+function Set-VerifiedCustomModSource {
+    param(
+        [Parameter(Mandatory = $true)][string]$ModId,
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [Parameter(Mandatory = $true)]$Config,
+        [string]$DownloadOverridePath = ''
+    )
+    $trimmedUrl = if ($null -ne $Url) { $Url.Trim() } else { '' }
+    $ghMatch = [regex]::Match($trimmedUrl, '^https://github\.com/([^/\s]+)/([^/\s]+)/releases/download/([^/\s]+)/(.+)$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    if (-not $ghMatch.Success) {
+        return [ordered]@{
+            Ok    = $false
+            Error = 'Enter a direct GitHub release asset URL (https://github.com/<owner>/<repo>/releases/download/<tag>/<file>).'
+        }
+    }
+    $owner = $ghMatch.Groups[1].Value
+    $repo = $ghMatch.Groups[2].Value
+    $fileName = [System.Uri]::UnescapeDataString(($ghMatch.Groups[4].Value -split '\?', 2)[0])
+    if ($fileName -match '[/\\]') {
+        $fileName = [System.IO.Path]::GetFileName($fileName)
+    }
+
+    $installed = Get-InstalledMods -GameDir $GameDir -Config $Config
+    $allManaged = @($installed.NommMods) + @($installed.GitHubMods)
+    $mod = @($allManaged | Where-Object { $_.Id -ieq $ModId }) | Select-Object -First 1
+    if ($null -eq $mod) {
+        return [ordered]@{
+            Ok    = $false
+            Error = "Installed mod '$ModId' was not found."
+        }
+    }
+
+    $installedDllVer = if (-not [string]::IsNullOrWhiteSpace($mod.DllPluginVersion)) { [string]$mod.DllPluginVersion } else { [string]$mod.Version }
+    $tmpFile = $null
+    $cleanup = $false
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($DownloadOverridePath)) {
+            $tmpFile = $DownloadOverridePath
+        } else {
+            $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-verify-{0}-{1}" -f [guid]::NewGuid().ToString('N'), (Get-SafeFileName -Name $fileName))
+            Invoke-DownloadFile -Url $trimmedUrl -DestinationPath $tmpFile
+            $cleanup = $true
+        }
+
+        $assetDllMeta = Get-AssetPluginDllMetadata -AssetPath $tmpFile -AssetFileName $fileName -ModId $mod.Id -GameDir $GameDir
+        if ($null -eq $assetDllMeta -or [string]::IsNullOrWhiteSpace($assetDllMeta.PluginVersion)) {
+            return [ordered]@{
+                Ok              = $false
+                Error           = "Could not read a BepInEx plugin DLL version from '$fileName'."
+                ExpectedVersion = $installedDllVer
+                ActualVersion   = ''
+            }
+        }
+
+        $actualVer = [string]$assetDllMeta.PluginVersion
+        if ((Compare-ModVersion -VersionA $actualVer -VersionB $installedDllVer) -ne 0) {
+            return [ordered]@{
+                Ok              = $false
+                Error           = "Downloaded DLL version ($actualVer) does not match installed DLL version ($installedDllVer)."
+                ExpectedVersion = $installedDllVer
+                ActualVersion   = $actualVer
+            }
+        }
+
+        Set-ModOverride -Config $Config -ModId $mod.Id -Updates @{
+            verifiedCustomUrl      = $trimmedUrl
+            verifiedCustomFileName = $fileName
+            verifiedCustomVersion  = $installedDllVer
+            verifiedCustomRepo     = "$owner/$repo"
+        }
+        return [ordered]@{
+            Ok       = $true
+            ModId    = $mod.Id
+            Url      = $trimmedUrl
+            FileName = $fileName
+            Repo     = "$owner/$repo"
+            Version  = $installedDllVer
+        }
+    } catch {
+        return [ordered]@{
+            Ok    = $false
+            Error = "Failed to verify URL: $($_.Exception.Message)"
+        }
+    } finally {
+        if ($cleanup -and $tmpFile -and (Test-Path -LiteralPath $tmpFile)) {
+            Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Export-ModPack {
     param(
         [Parameter(Mandatory = $true)][string]$GameDir,
         [Parameter(Mandatory = $true)]$Config,
-        $NomnomIndex = $null
+        $NomnomIndex = $null,
+        [string]$PackName = ''
     )
     $installed = Get-InstalledMods -GameDir $GameDir -Config $Config -NomnomIndex $NomnomIndex
     $allManaged = @($installed.NommMods) + @($installed.GitHubMods)
@@ -2527,15 +3241,73 @@ function Export-ModPack {
             $extendsId = $script:BlueprinterId
         }
         $repoStr = if ($m.GitHubOwner -and $m.GitHubRepoName) { "$($m.GitHubOwner)/$($m.GitHubRepoName)" } else { '' }
+
+        $isCustom = [bool](Get-ObjectProperty -Object $m -Name 'IsCustomBuild' -Default $false)
+        $hasMismatch = [bool](Get-ObjectProperty -Object $m -Name 'HasVersionMismatch' -Default $false)
+        $metaVer = [string](Get-ObjectProperty -Object $m -Name 'MetaVersion' -Default $m.Version)
+        $dllVer = [string](Get-ObjectProperty -Object $m -Name 'DllPluginVersion' -Default '')
+        $outVersion = [string]$m.Version
+        $outUrl = [string]$m.DownloadUrl
+        $outFile = [string]$m.FileName
+        $outRepo = $repoStr
+        $sourceStatus = 'verified'
+
+        if ($isCustom) {
+            $ov = Get-ModOverride -Config $Config -ModId $m.Id
+            $vUrl = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomUrl' -Default '') } else { '' }
+            $vVer = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomVersion' -Default '') } else { '' }
+            $vFile = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomFileName' -Default '') } else { '' }
+            $vRepo = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomRepo' -Default '') } else { '' }
+            $cmpTarget = if (-not [string]::IsNullOrWhiteSpace($dllVer)) { $dllVer } else { [string]$m.Version }
+
+            if (-not [string]::IsNullOrWhiteSpace($vUrl) -and -not [string]::IsNullOrWhiteSpace($vVer) -and (Compare-ModVersion -VersionA $vVer -VersionB $cmpTarget) -eq 0) {
+                $outUrl = $vUrl
+                $outFile = $vFile
+                if (-not [string]::IsNullOrWhiteSpace($vRepo)) { $outRepo = $vRepo }
+                $sourceStatus = 'verified'
+            } else {
+                $outUrl = ''
+                $outFile = ''
+                $sourceStatus = 'unverified'
+            }
+        } elseif ($hasMismatch -and -not [string]::IsNullOrWhiteSpace($dllVer)) {
+            $outVersion = $dllVer
+            $linkVer = Get-VersionFromUrlOrFileName -Url $outUrl -FileName $outFile
+            if (-not [string]::IsNullOrWhiteSpace($linkVer) -and (Compare-ModVersion -VersionA $linkVer -VersionB $dllVer) -eq 0) {
+                $sourceStatus = 'verified'
+            } else {
+                $ov = Get-ModOverride -Config $Config -ModId $m.Id
+                $vUrl = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomUrl' -Default '') } else { '' }
+                $vVer = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomVersion' -Default '') } else { '' }
+                $vFile = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomFileName' -Default '') } else { '' }
+                $vRepo = if ($null -ne $ov) { [string](Get-ObjectProperty -Object $ov -Name 'verifiedCustomRepo' -Default '') } else { '' }
+                if (-not [string]::IsNullOrWhiteSpace($vUrl) -and -not [string]::IsNullOrWhiteSpace($vVer) -and (Compare-ModVersion -VersionA $vVer -VersionB $dllVer) -eq 0) {
+                    $outUrl = $vUrl
+                    $outFile = $vFile
+                    if (-not [string]::IsNullOrWhiteSpace($vRepo)) { $outRepo = $vRepo }
+                    $sourceStatus = 'verified'
+                } else {
+                    $outUrl = ''
+                    $outFile = ''
+                    $sourceStatus = 'unverified'
+                }
+            }
+        }
+
         $modsList.Add([ordered]@{
             id                 = [string]$m.Id
             displayName        = $displayName
             source             = [string]$m.Source
             type               = if ($m.Type -eq 'addon' -or $m.Location -eq 'enabled-addon') { 'addon' } else { 'plugin' }
-            version            = [string]$m.Version
-            fileName           = [string]$m.FileName
-            downloadUrl        = [string]$m.DownloadUrl
-            repo               = $repoStr
+            version            = $outVersion
+            metaVersion        = $metaVer
+            dllVersion         = $dllVer
+            isCustomBuild      = $isCustom
+            hasVersionMismatch = $hasMismatch
+            sourceStatus       = $sourceStatus
+            fileName           = $outFile
+            downloadUrl        = $outUrl
+            repo               = $outRepo
             category           = [string]$m.Category
             includePrereleases = [bool]$m.IncludePrereleases
             assetPattern       = [string]$m.AssetPattern
@@ -2551,12 +3323,439 @@ function Export-ModPack {
         })
     }
 
-    return [ordered]@{
+    $resultPack = [ordered]@{
         schemaVersion = 1
         exportedAt    = (Get-Date).ToUniversalTime().ToString('o')
         toolVersion   = $script:ToolVersion
         mods          = [object[]]$modsList.ToArray()
         unmanagedMods = [object[]]$unmanagedList.ToArray()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PackName)) {
+        $logEntries = @($modsList | ForEach-Object {
+            [ordered]@{
+                id         = [string]$_['id']
+                oldVersion = [string]$_['version']
+                newVersion = [string]$_['version']
+                result     = if ($_[ 'sourceStatus'] -eq 'unverified') { 'exported-unverified' } else { 'exported' }
+            }
+        })
+        Write-ModPackLog -Action 'export' -PackName $PackName -Entries $logEntries
+    }
+    return $resultPack
+}
+
+function Get-VersionFromUrlOrFileName {
+    param(
+        [string]$Url = '',
+        [string]$FileName = ''
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Url)) {
+        $tagMatch = [regex]::Match($Url, '/releases/download/([^/\s]+)/', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($tagMatch.Success) {
+            $tagRaw = [System.Uri]::UnescapeDataString($tagMatch.Groups[1].Value)
+            $p = Parse-ModVersion -Raw $tagRaw
+            if ($p.IsValid) { return [string]$p.Normalized }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($FileName)) {
+        $base = [System.IO.Path]::GetFileNameWithoutExtension($FileName)
+        $m = [regex]::Match($base, '(?:^|[-_. ]|v)(\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?)', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if ($m.Success) {
+            $p = Parse-ModVersion -Raw $m.Groups[1].Value
+            if ($p.IsValid) { return [string]$p.Normalized }
+        }
+    }
+    return ''
+}
+
+function Test-AssetVersionMismatch {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion,
+        [Parameter(Mandatory = $true)][string]$AssetPath,
+        [Parameter(Mandatory = $true)][string]$AssetFileName,
+        [string]$DownloadUrl = '',
+        [string]$ModId = '',
+        [bool]$IsAddon = $false,
+        [string]$GameDir = ''
+    )
+    if ($IsAddon) {
+        return [pscustomobject]@{ Blocked = $false; Reason = ''; ExpectedVersion = $ExpectedVersion; ActualDllVersion = ''; UrlVersion = '' }
+    }
+    $dllMeta = Get-AssetPluginDllMetadata -AssetPath $AssetPath -AssetFileName $AssetFileName -ModId $ModId -GameDir $GameDir
+    if ($null -eq $dllMeta -or [string]::IsNullOrWhiteSpace($dllMeta.PluginVersion)) {
+        return [pscustomobject]@{ Blocked = $false; Reason = ''; ExpectedVersion = $ExpectedVersion; ActualDllVersion = ''; UrlVersion = '' }
+    }
+    $dllVer = [string]$dllMeta.PluginVersion
+    if ((Compare-ModVersion -VersionA $dllVer -VersionB $ExpectedVersion) -eq 0) {
+        return [pscustomobject]@{ Blocked = $false; Reason = ''; ExpectedVersion = $ExpectedVersion; ActualDllVersion = $dllVer; UrlVersion = '' }
+    }
+    $urlVer = Get-VersionFromUrlOrFileName -Url $DownloadUrl -FileName $AssetFileName
+    if (-not [string]::IsNullOrWhiteSpace($urlVer) -and (Compare-ModVersion -VersionA $urlVer -VersionB $ExpectedVersion) -ne 0) {
+        return [pscustomobject]@{
+            Blocked          = $true
+            ExpectedVersion  = $ExpectedVersion
+            ActualDllVersion = $dllVer
+            UrlVersion       = $urlVer
+            Reason           = "Version mismatch for '$ModId': pack expects $ExpectedVersion, but downloaded file ($AssetFileName) contains DLL $dllVer (URL/file names $urlVer). Installed mod left unchanged."
+        }
+    }
+    return [pscustomobject]@{ Blocked = $false; Reason = ''; ExpectedVersion = $ExpectedVersion; ActualDllVersion = $dllVer; UrlVersion = $urlVer }
+}
+
+function Get-RawSha256Hex {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $hashBytes = $sha.ComputeHash($fs)
+        return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+        $sha.Dispose()
+    }
+}
+
+function Get-StreamSha256Hex {
+    param([Parameter(Mandatory = $true)][System.IO.Stream]$Stream)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash($Stream)
+        return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Test-IsSafeRelativePath {
+    param([string]$RelPath)
+    if ([string]::IsNullOrWhiteSpace($RelPath)) { return $false }
+    $norm = ($RelPath -replace '\\', '/')
+    if ($norm.StartsWith('/') -or $norm -match '^[A-Za-z]:' -or $norm -match '\0') { return $false }
+    $segments = $norm -split '/'
+    foreach ($seg in $segments) {
+        if ([string]::IsNullOrEmpty($seg) -or $seg -eq '.' -or $seg -eq '..') { return $false }
+    }
+    return $true
+}
+
+function Test-IsExcludedBundleFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$FullPath,
+        [Parameter(Mandatory = $true)][string]$RelPath,
+        [string]$ModId = ''
+    )
+    $fullNorm = [System.IO.Path]::GetFullPath($FullPath)
+    if (-not [string]::IsNullOrWhiteSpace($script:LocalDir)) {
+        $localRoot = [System.IO.Path]::GetFullPath($script:LocalDir).TrimEnd('\') + '\'
+        if ($fullNorm.StartsWith($localRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    $relNorm = ($RelPath -replace '\\', '/').TrimStart('/')
+    $leaf = [System.IO.Path]::GetFileName($relNorm)
+    if ($leaf -ieq 'secrets.json') { return $true }
+    if ($leaf -like '*.bak*') { return $true }
+    if ([System.IO.Path]::GetExtension($leaf) -ieq '.log') { return $true }
+    if ([System.IO.Path]::GetExtension($leaf) -ieq '.nomapz') { return $true }
+    $parts = @($relNorm -split '/')
+    for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+        $seg = $parts[$i]
+        if ($seg -iin @('obj', 'logs', 'backups')) { return $true }
+        if ($ModId -ieq $script:BlueprinterId -and $seg -ieq 'addons') { return $true }
+    }
+    return $false
+}
+
+function Get-BundleableModOptions {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [Parameter(Mandatory = $true)]$Config,
+        $NomnomIndex = $null
+    )
+    $installed = Get-InstalledMods -GameDir $GameDir -Config $Config -NomnomIndex $NomnomIndex
+    $options = New-Object System.Collections.Generic.List[object]
+
+    $candidates = New-Object System.Collections.Generic.List[object]
+    foreach ($lm in @($installed.LocalMods | Where-Object { $_.Location -ne 'disabled' })) {
+        $candidates.Add($lm)
+    }
+    foreach ($m in (@($installed.NommMods) + @($installed.GitHubMods))) {
+        if ($m.Location -ne 'disabled' -and [bool](Get-ObjectProperty -Object $m -Name 'IsCustomBuild' -Default $false)) {
+            $candidates.Add($m)
+        }
+    }
+
+    foreach ($c in @($candidates | Sort-Object Id)) {
+        $kind = [string](Get-ObjectProperty -Object $c -Name 'Kind' -Default 'folder')
+        $totalBytes = [long]0
+        $fileCount = 0
+        if ($kind -eq 'file') {
+            if (Test-Path -LiteralPath $c.FolderPath -PathType Leaf) {
+                $fi = Get-Item -LiteralPath $c.FolderPath
+                if (-not (Test-IsExcludedBundleFile -FullPath $fi.FullName -RelPath $fi.Name -ModId $c.Id)) {
+                    $totalBytes = [long]$fi.Length
+                    $fileCount = 1
+                }
+            }
+        } elseif (Test-Path -LiteralPath $c.FolderPath -PathType Container) {
+            $rootLen = $c.FolderPath.TrimEnd('\').Length + 1
+            $files = @(Get-ChildItem -LiteralPath $c.FolderPath -Recurse -File -Force -ErrorAction SilentlyContinue)
+            foreach ($f in $files) {
+                $rel = $f.FullName.Substring($rootLen) -replace '\\', '/'
+                if (Test-IsExcludedBundleFile -FullPath $f.FullName -RelPath $rel -ModId $c.Id) { continue }
+                $totalBytes += [long]$f.Length
+                $fileCount++
+            }
+        }
+        $displayName = [string]$c.Id
+        if ($null -ne $NomnomIndex -and $null -ne $NomnomIndex.ById -and $NomnomIndex.ById.ContainsKey($c.Id.ToLowerInvariant())) {
+            $nRec = $NomnomIndex.ById[$c.Id.ToLowerInvariant()]
+            if ($nRec.DisplayName) { $displayName = [string]$nRec.DisplayName }
+        }
+        $options.Add([ordered]@{
+            id            = [string]$c.Id
+            displayName   = $displayName
+            source        = [string]$c.Source
+            kind          = $kind
+            type          = if ($c.Type -eq 'addon' -or $c.Location -eq 'enabled-addon') { 'addon' } else { 'plugin' }
+            version       = [string]$c.Version
+            isCustomBuild = [bool](Get-ObjectProperty -Object $c -Name 'IsCustomBuild' -Default $false)
+            totalBytes    = $totalBytes
+            fileCount     = $fileCount
+            folderPath    = [string]$c.FolderPath
+        })
+    }
+    return , ([object[]]$options.ToArray())
+}
+
+function Export-ModPackZip {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [Parameter(Mandatory = $true)]$Config,
+        [Parameter(Mandatory = $true)][string]$DestinationZip,
+        [string[]]$IncludeModIds = @(),
+        $NomnomIndex = $null
+    )
+    $pack = Export-ModPack -GameDir $GameDir -Config $Config -NomnomIndex $NomnomIndex
+    $pack['schemaVersion'] = 2
+
+    $includeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($iid in @($IncludeModIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        [void]$includeSet.Add([string]$iid)
+    }
+
+    $installed = Get-InstalledMods -GameDir $GameDir -Config $Config -NomnomIndex $NomnomIndex
+    $bundleOptions = Get-BundleableModOptions -GameDir $GameDir -Config $Config -NomnomIndex $NomnomIndex
+    $bundledModsList = New-Object System.Collections.Generic.List[object]
+    $mapFilesList = New-Object System.Collections.Generic.List[object]
+    $bundledIdSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    # Collect .nomapz map files across all enabled mods so friends know what to copy
+    $allEnabledFolders = New-Object System.Collections.Generic.List[object]
+    foreach ($m in (@($installed.NommMods) + @($installed.GitHubMods) + @($installed.LocalMods))) {
+        if ($m.Location -ne 'disabled' -and (Test-Path -LiteralPath $m.FolderPath -PathType Container)) {
+            $allEnabledFolders.Add($m)
+        }
+    }
+    foreach ($m in $allEnabledFolders) {
+        $rootLen = $m.FolderPath.TrimEnd('\').Length + 1
+        $maps = @(Get-ChildItem -LiteralPath $m.FolderPath -Recurse -File -Filter '*.nomapz' -ErrorAction SilentlyContinue)
+        foreach ($mf in $maps) {
+            $rel = $mf.FullName.Substring($rootLen) -replace '\\', '/'
+            $mapFilesList.Add([ordered]@{
+                modId        = [string]$m.Id
+                relativePath = $rel
+                name         = [string]$mf.Name
+                size         = [long]$mf.Length
+                sha256       = (Get-RawSha256Hex -FilePath $mf.FullName)
+            })
+        }
+    }
+
+    if (Test-Path -LiteralPath $DestinationZip) {
+        Remove-Item -LiteralPath $DestinationZip -Force
+    }
+    $destParent = Split-Path -Parent $DestinationZip
+    if (-not [string]::IsNullOrWhiteSpace($destParent) -and -not (Test-Path -LiteralPath $destParent)) {
+        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+    }
+
+    $zip = [System.IO.Compression.ZipFile]::Open($DestinationZip, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($opt in @($bundleOptions)) {
+            if (-not $includeSet.Contains([string]$opt.id)) { continue }
+            $modId = [string]$opt.id
+            if (-not (Test-IsSafeRelativePath -RelPath $modId)) { continue }
+
+            $filesMeta = New-Object System.Collections.Generic.List[object]
+            $totalSize = [long]0
+            if ($opt.kind -eq 'file') {
+                if (Test-Path -LiteralPath $opt.folderPath -PathType Leaf) {
+                    $fi = Get-Item -LiteralPath $opt.folderPath
+                    if (-not (Test-IsExcludedBundleFile -FullPath $fi.FullName -RelPath $fi.Name -ModId $modId)) {
+                        $entryName = "local-mods/$modId/$($fi.Name)"
+                        [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $fi.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+                        $sha = Get-RawSha256Hex -FilePath $fi.FullName
+                        $filesMeta.Add([ordered]@{
+                            path   = [string]$fi.Name
+                            size   = [long]$fi.Length
+                            sha256 = $sha
+                        })
+                        $totalSize += [long]$fi.Length
+                    }
+                }
+            } elseif (Test-Path -LiteralPath $opt.folderPath -PathType Container) {
+                $rootLen = $opt.folderPath.TrimEnd('\').Length + 1
+                $files = @(Get-ChildItem -LiteralPath $opt.folderPath -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName)
+                foreach ($f in $files) {
+                    $rel = $f.FullName.Substring($rootLen) -replace '\\', '/'
+                    if (Test-IsExcludedBundleFile -FullPath $f.FullName -RelPath $rel -ModId $modId) { continue }
+                    if (-not (Test-IsSafeRelativePath -RelPath $rel)) { continue }
+                    $entryName = "local-mods/$modId/$rel"
+                    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+                    $sha = Get-RawSha256Hex -FilePath $f.FullName
+                    $filesMeta.Add([ordered]@{
+                        path   = $rel
+                        size   = [long]$f.Length
+                        sha256 = $sha
+                    })
+                    $totalSize += [long]$f.Length
+                }
+            }
+
+            if ($filesMeta.Count -gt 0) {
+                [void]$bundledIdSet.Add($modId)
+                $bundledModsList.Add([ordered]@{
+                    id            = $modId
+                    displayName   = [string]$opt.displayName
+                    source        = [string]$opt.source
+                    type          = [string]$opt.type
+                    kind          = [string]$opt.kind
+                    version       = [string]$opt.version
+                    isCustomBuild = [bool]$opt.isCustomBuild
+                    totalBytes    = $totalSize
+                    files         = [object[]]$filesMeta.ToArray()
+                })
+            }
+        }
+
+        # Mark bundled custom builds in pack.mods as sourceStatus='bundled' and remove bundled local mods from unmanagedMods
+        foreach ($pm in @($pack['mods'])) {
+            if ($bundledIdSet.Contains([string]$pm['id'])) {
+                $pm['sourceStatus'] = 'bundled'
+            }
+        }
+        $remainingUnmanaged = New-Object System.Collections.Generic.List[object]
+        foreach ($um in @($pack['unmanagedMods'])) {
+            if (-not $bundledIdSet.Contains([string]$um['name'])) {
+                $remainingUnmanaged.Add($um)
+            }
+        }
+        $pack['unmanagedMods'] = [object[]]$remainingUnmanaged.ToArray()
+        $pack['bundledMods'] = [object[]]$bundledModsList.ToArray()
+        $pack['mapFiles'] = [object[]]$mapFilesList.ToArray()
+
+        $jsonText = $pack | ConvertTo-Json -Depth 12
+        $manifestEntry = $zip.CreateEntry('modpack.json', [System.IO.Compression.CompressionLevel]::Optimal)
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        $sw = New-Object System.IO.StreamWriter($manifestEntry.Open(), $utf8NoBom)
+        try {
+            $sw.Write($jsonText)
+        } finally {
+            $sw.Dispose()
+        }
+    } finally {
+        $zip.Dispose()
+    }
+
+    $zipLogEntries = New-Object System.Collections.Generic.List[object]
+    foreach ($pm in @($pack['mods'])) {
+        $zipLogEntries.Add([ordered]@{
+            id         = [string]$pm['id']
+            oldVersion = [string]$pm['version']
+            newVersion = [string]$pm['version']
+            result     = if ($pm['sourceStatus'] -eq 'bundled') { 'exported-bundled' } elseif ($pm['sourceStatus'] -eq 'unverified') { 'exported-unverified' } else { 'exported' }
+        })
+    }
+    foreach ($bm in @($pack['bundledMods'])) {
+        if (@($pack['mods'] | Where-Object { $_['id'] -ieq $bm['id'] }).Count -eq 0) {
+            $zipLogEntries.Add([ordered]@{
+                id         = [string]$bm['id']
+                oldVersion = [string]$bm['version']
+                newVersion = [string]$bm['version']
+                result     = 'exported-bundled'
+            })
+        }
+    }
+    Write-ModPackLog -Action 'export' -PackName ([System.IO.Path]::GetFileName($DestinationZip)) -Entries @($zipLogEntries.ToArray())
+
+    return $pack
+}
+
+function Read-ModPackZip {
+    param([Parameter(Mandatory = $true)][string]$ZipPath)
+    if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) {
+        throw "Mod pack zip not found: $ZipPath"
+    }
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        # Check every zip entry for path traversal
+        $entryMap = @{}
+        foreach ($e in $zip.Entries) {
+            $norm = ($e.FullName -replace '\\', '/')
+            if ($norm.EndsWith('/')) { continue }
+            if (-not (Test-IsSafeRelativePath -RelPath $norm)) {
+                throw "Rejected unsafe zip entry path outside target folder: '$($e.FullName)'."
+            }
+            $entryMap[$norm.ToLowerInvariant()] = $e
+        }
+
+        if (-not $entryMap.ContainsKey('modpack.json')) {
+            throw 'This zip does not contain a modpack.json manifest.'
+        }
+        $sr = New-Object System.IO.StreamReader($entryMap['modpack.json'].Open(), [System.Text.Encoding]::UTF8)
+        try {
+            $jsonText = $sr.ReadToEnd()
+        } finally {
+            $sr.Dispose()
+        }
+        $pack = $jsonText | ConvertFrom-Json
+        Assert-ValidModPack -Pack $pack
+
+        foreach ($bm in @(Get-ObjectProperty -Object $pack -Name 'bundledMods' -Default @() | Where-Object { $_ })) {
+            $bId = [string](Get-ObjectProperty -Object $bm -Name 'id' -Default '')
+            if (-not (Test-IsSafeRelativePath -RelPath $bId) -or $bId -match '[/\\]') {
+                throw "Rejected invalid bundled mod id: '$bId'."
+            }
+            foreach ($f in @(Get-ObjectProperty -Object $bm -Name 'files' -Default @() | Where-Object { $_ })) {
+                $relPath = [string](Get-ObjectProperty -Object $f -Name 'path' -Default '')
+                if (-not (Test-IsSafeRelativePath -RelPath $relPath)) {
+                    throw "Rejected unsafe bundled file path outside target folder: '$relPath' (mod '$bId')."
+                }
+                $expectedHash = ([string](Get-ObjectProperty -Object $f -Name 'sha256' -Default '')).Trim().ToLowerInvariant()
+                if ($expectedHash -notmatch '^[0-9a-f]{64}$') {
+                    throw "Bundled file '$relPath' in mod '$bId' is missing a valid SHA-256 hash."
+                }
+                $zipKey = ("local-mods/$bId/" + ($relPath -replace '\\', '/')).ToLowerInvariant()
+                if (-not $entryMap.ContainsKey($zipKey)) {
+                    throw "Bundled file '$relPath' for mod '$bId' is missing from the zip archive."
+                }
+                $entryStream = $entryMap[$zipKey].Open()
+                try {
+                    $actualHash = Get-StreamSha256Hex -Stream $entryStream
+                } finally {
+                    $entryStream.Dispose()
+                }
+                if ($actualHash -ne $expectedHash) {
+                    throw "SHA-256 hash mismatch for bundled file '$relPath' in mod '$bId' (expected $expectedHash, got $actualHash)."
+                }
+            }
+        }
+
+        return [pscustomobject]@{
+            Pack    = $pack
+            ZipPath = $ZipPath
+        }
+    } finally {
+        $zip.Dispose()
     }
 }
 
@@ -2566,8 +3765,8 @@ function Assert-ValidModPack {
         throw 'Mod pack is empty or invalid JSON.'
     }
     $sv = Get-ObjectProperty -Object $Pack -Name 'schemaVersion'
-    if ($null -eq $sv -or [int]$sv -ne 1) {
-        throw "Unsupported mod pack schemaVersion: '$sv'. Expected 1."
+    if ($null -eq $sv -or ([int]$sv -notin @(1, 2))) {
+        throw "Unsupported mod pack schemaVersion: '$sv'. Expected 1 or 2."
     }
     $hasMods = ($Pack -is [System.Collections.IDictionary] -and $Pack.Contains('mods')) -or ($null -ne $Pack.PSObject.Properties['mods'])
     if (-not $hasMods) {
@@ -2599,16 +3798,26 @@ function Get-ModPackPlan {
         $k = $lm.Id.ToLowerInvariant()
         if (-not $localById.ContainsKey($k)) { $localById[$k] = $lm }
     }
+    $pluginsDir = Join-Path $GameDir 'BepInEx\plugins'
+    $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
 
     $installList = New-Object System.Collections.Generic.List[object]
     $versionChangeList = New-Object System.Collections.Generic.List[object]
     $enableList = New-Object System.Collections.Generic.List[object]
     $alreadyExactList = New-Object System.Collections.Generic.List[object]
     $disableList = New-Object System.Collections.Generic.List[object]
+    $customBuildsList = New-Object System.Collections.Generic.List[object]
+    $bundledModsPlanList = New-Object System.Collections.Generic.List[object]
+    $mapFilesPlanList = New-Object System.Collections.Generic.List[object]
     $manualList = New-Object System.Collections.Generic.List[object]
     $warningsList = New-Object System.Collections.Generic.List[string]
 
     $packIdSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $bundledIdSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($bm in @(Get-ObjectProperty -Object $Pack -Name 'bundledMods' -Default @() | Where-Object { $_ })) {
+        $bId = [string](Get-ObjectProperty -Object $bm -Name 'id' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($bId)) { [void]$bundledIdSet.Add($bId) }
+    }
     $packMods = @(Get-ObjectProperty -Object $Pack -Name 'mods' -Default @() | Where-Object { $_ })
 
     foreach ($pm in $packMods) {
@@ -2623,9 +3832,52 @@ function Get-ModPackPlan {
         $pmSource = [string](Get-ObjectProperty -Object $pm -Name 'source' -Default 'NOMM')
         $pmUrl = [string](Get-ObjectProperty -Object $pm -Name 'downloadUrl' -Default '')
         $pmRepo = [string](Get-ObjectProperty -Object $pm -Name 'repo' -Default '')
+        $pmSourceStatus = [string](Get-ObjectProperty -Object $pm -Name 'sourceStatus' -Default '')
+        $pmIsCustom = [bool](Get-ObjectProperty -Object $pm -Name 'isCustomBuild' -Default $false)
+        if ($bundledIdSet.Contains($pmId)) {
+            # Handled via explicit bundledMods approval section
+            continue
+        }
+        $isUnverifiedCustom = (($pmSourceStatus -ieq 'unverified') -or ($pmIsCustom -and [string]::IsNullOrWhiteSpace($pmUrl))) -and [string]::IsNullOrWhiteSpace($pmUrl)
 
         $localKey = $pmId.ToLowerInvariant()
         if (-not $localById.ContainsKey($localKey)) {
+            if ($isUnverifiedCustom) {
+                $manualList.Add([ordered]@{
+                    id      = $pmId
+                    name    = "$pmName (v$pmVer)"
+                    kind    = 'custom'
+                    version = $pmVer
+                    reason  = 'Unverified custom build — get this from your friend'
+                })
+                $warningsList.Add("$pmName (v$pmVer) is an unverified custom build with no download URL — get this from your friend.")
+                continue
+            }
+            $pmExtendsId = [string](Get-ObjectProperty -Object $pm -Name 'extendsId' -Default '')
+            $pmIsAddon = ($pmType -eq 'addon') -or ($pmExtendsId -ieq $script:BlueprinterId)
+            $targetRootCheck = if ($pmIsAddon) { $addonsDir } else { $pluginsDir }
+            $existingFolderPath = Join-Path $targetRootCheck $pmId
+            if (Test-Path -LiteralPath $existingFolderPath -PathType Container) {
+                $existingLocal = @($installed.LocalMods | Where-Object { $_.Id -ieq $pmId }) | Select-Object -First 1
+                $existingVer = if ($null -ne $existingLocal -and -not [string]::IsNullOrWhiteSpace($existingLocal.Version)) { [string]$existingLocal.Version } else { 'local' }
+                $existingDllVer = if ($null -ne $existingLocal) { [string](Get-ObjectProperty -Object $existingLocal -Name 'DllPluginVersion' -Default '') } else { '' }
+                $customBuildsList.Add([ordered]@{
+                    id                   = $pmId
+                    displayName          = $pmName
+                    source               = $pmSource
+                    type                 = $pmType
+                    currentVersion       = $existingVer
+                    installedDllVersion  = $existingDllVer
+                    installedMetaVersion = ''
+                    targetVersion        = $pmVer
+                    currentlyDisabled    = $false
+                    downloadUrl          = $pmUrl
+                    action               = 'replaceLocal'
+                    defaultAction        = 'keep'
+                    customBuildReason    = "Existing folder '$pmId' without meta.json already exists"
+                })
+                continue
+            }
             if ([string]::IsNullOrWhiteSpace($pmUrl) -and [string]::IsNullOrWhiteSpace($pmRepo) -and $pmSource -ne 'NOMM') {
                 $warningsList.Add("$pmName ($pmId) has no download URL or repository; installation may fail.")
             }
@@ -2660,16 +3912,38 @@ function Get-ModPackPlan {
                     })
                 }
             } else {
-                $versionChangeList.Add([ordered]@{
-                    id                = $pmId
-                    displayName       = $pmName
-                    source            = $pmSource
-                    type              = $pmType
-                    currentVersion    = [string]$lm.Version
-                    targetVersion     = $pmVer
-                    currentlyDisabled = $isDisabled
-                    downloadUrl       = $pmUrl
-                })
+                if ($isUnverifiedCustom) {
+                    $manualList.Add([ordered]@{
+                        id      = $pmId
+                        name    = "$pmName (v$pmVer)"
+                        kind    = 'custom'
+                        version = $pmVer
+                        reason  = 'Unverified custom build — get this from your friend'
+                    })
+                    $warningsList.Add("$pmName (v$pmVer) is an unverified custom build with no download URL — get this from your friend.")
+                    continue
+                }
+                $vcObj = [ordered]@{
+                    id                   = $pmId
+                    displayName          = $pmName
+                    source               = $pmSource
+                    type                 = $pmType
+                    currentVersion       = [string]$lm.Version
+                    installedDllVersion  = [string](Get-ObjectProperty -Object $lm -Name 'DllPluginVersion' -Default '')
+                    installedMetaVersion = [string](Get-ObjectProperty -Object $lm -Name 'MetaVersion' -Default '')
+                    hasVersionMismatch   = [bool](Get-ObjectProperty -Object $lm -Name 'HasVersionMismatch' -Default $false)
+                    targetVersion        = $pmVer
+                    currentlyDisabled    = $isDisabled
+                    downloadUrl          = $pmUrl
+                }
+                if ([bool](Get-ObjectProperty -Object $lm -Name 'IsCustomBuild' -Default $false)) {
+                    $vcObj['action'] = 'versionChange'
+                    $vcObj['defaultAction'] = 'keep'
+                    $vcObj['customBuildReason'] = [string](Get-ObjectProperty -Object $lm -Name 'CustomBuildReason' -Default '')
+                    $customBuildsList.Add($vcObj)
+                } else {
+                    $versionChangeList.Add($vcObj)
+                }
             }
         }
     }
@@ -2681,13 +3955,24 @@ function Get-ModPackPlan {
             @{ Expression = { if ($_.Location -eq 'enabled-addon' -or $_.Type -eq 'addon') { 0 } elseif ($_.Id -ieq $script:BlueprinterId) { 2 } else { 1 } } }, `
             @{ Expression = { $_.Id } })
         foreach ($ex in $sortedExtras) {
-            $disableList.Add([ordered]@{
-                id             = [string]$ex.Id
-                displayName    = [string]$ex.Id
-                source         = [string]$ex.Source
-                type           = [string]$ex.Type
-                currentVersion = [string]$ex.Version
-            })
+            $exObj = [ordered]@{
+                id                   = [string]$ex.Id
+                displayName          = [string]$ex.Id
+                source               = [string]$ex.Source
+                type                 = [string]$ex.Type
+                currentVersion       = [string]$ex.Version
+                installedDllVersion  = [string](Get-ObjectProperty -Object $ex -Name 'DllPluginVersion' -Default '')
+                installedMetaVersion = [string](Get-ObjectProperty -Object $ex -Name 'MetaVersion' -Default '')
+            }
+            if ([bool](Get-ObjectProperty -Object $ex -Name 'IsCustomBuild' -Default $false)) {
+                $exObj['action'] = 'disable'
+                $exObj['defaultAction'] = 'keep'
+                $exObj['targetVersion'] = ''
+                $exObj['customBuildReason'] = [string](Get-ObjectProperty -Object $ex -Name 'CustomBuildReason' -Default '')
+                $customBuildsList.Add($exObj)
+            } else {
+                $disableList.Add($exObj)
+            }
         }
     }
 
@@ -2700,12 +3985,63 @@ function Get-ModPackPlan {
         })
     }
 
+    foreach ($bm in @(Get-ObjectProperty -Object $Pack -Name 'bundledMods' -Default @() | Where-Object { $_ })) {
+        $bId = [string](Get-ObjectProperty -Object $bm -Name 'id' -Default '')
+        if ([string]::IsNullOrWhiteSpace($bId)) { continue }
+        [void]$packIdSet.Add($bId)
+        $bFiles = @(Get-ObjectProperty -Object $bm -Name 'files' -Default @() | Where-Object { $_ })
+        $existingMod = $null
+        if ($localById.ContainsKey($bId.ToLowerInvariant())) {
+            $existingMod = $localById[$bId.ToLowerInvariant()]
+        } else {
+            $existingMod = @($installed.LocalMods | Where-Object { $_.Id -ieq $bId }) | Select-Object -First 1
+        }
+        $isInstalled = ($null -ne $existingMod)
+        $instVer = if ($isInstalled) { [string](Get-ObjectProperty -Object $existingMod -Name 'Version' -Default '') } else { '' }
+        $instDllVer = if ($isInstalled) { [string](Get-ObjectProperty -Object $existingMod -Name 'DllPluginVersion' -Default '') } else { '' }
+        $instMetaVer = if ($isInstalled) { [string](Get-ObjectProperty -Object $existingMod -Name 'MetaVersion' -Default '') } else { '' }
+        $replacesCustom = $isInstalled -and [bool](Get-ObjectProperty -Object $existingMod -Name 'IsCustomBuild' -Default $false)
+        $customReason = if ($replacesCustom) { [string](Get-ObjectProperty -Object $existingMod -Name 'CustomBuildReason' -Default '') } else { '' }
+        $bundledModsPlanList.Add([ordered]@{
+            id                   = $bId
+            displayName          = [string](Get-ObjectProperty -Object $bm -Name 'displayName' -Default $bId)
+            source               = [string](Get-ObjectProperty -Object $bm -Name 'source' -Default 'Local')
+            type                 = [string](Get-ObjectProperty -Object $bm -Name 'type' -Default 'plugin')
+            kind                 = [string](Get-ObjectProperty -Object $bm -Name 'kind' -Default 'folder')
+            version              = [string](Get-ObjectProperty -Object $bm -Name 'version' -Default '')
+            isCustomBuild        = [bool](Get-ObjectProperty -Object $bm -Name 'isCustomBuild' -Default $false)
+            isInstalled          = $isInstalled
+            installedVersion     = $instVer
+            installedDllVersion  = $instDllVer
+            installedMetaVersion = $instMetaVer
+            replacesCustomBuild  = $replacesCustom
+            customBuildReason    = $customReason
+            totalBytes           = [long](Get-ObjectProperty -Object $bm -Name 'totalBytes' -Default 0)
+            fileCount            = $bFiles.Count
+            fileNames            = [object[]]@($bFiles | ForEach-Object { [string](Get-ObjectProperty -Object $_ -Name 'path' -Default '') })
+            defaultAction        = 'skip'
+        })
+    }
+
+    foreach ($mf in @(Get-ObjectProperty -Object $Pack -Name 'mapFiles' -Default @() | Where-Object { $_ })) {
+        $mapFilesPlanList.Add([ordered]@{
+            modId        = [string](Get-ObjectProperty -Object $mf -Name 'modId' -Default '')
+            relativePath = [string](Get-ObjectProperty -Object $mf -Name 'relativePath' -Default '')
+            name         = [string](Get-ObjectProperty -Object $mf -Name 'name' -Default '')
+            size         = [long](Get-ObjectProperty -Object $mf -Name 'size' -Default 0)
+            sha256       = [string](Get-ObjectProperty -Object $mf -Name 'sha256' -Default '')
+        })
+    }
+
     return [ordered]@{
         install       = [object[]]$installList.ToArray()
         versionChange = [object[]]$versionChangeList.ToArray()
         enable        = [object[]]$enableList.ToArray()
         alreadyExact  = [object[]]$alreadyExactList.ToArray()
         disable       = [object[]]$disableList.ToArray()
+        customBuilds  = [object[]]$customBuildsList.ToArray()
+        bundledMods   = [object[]]$bundledModsPlanList.ToArray()
+        mapFiles      = [object[]]$mapFilesPlanList.ToArray()
         manualMods    = [object[]]$manualList.ToArray()
         warnings      = [object[]]$warningsList.ToArray()
     }
@@ -2720,16 +4056,15 @@ function Invoke-ModPackApply {
         [bool]$DisableOthers = $true,
         [scriptblock]$ProgressCallback = $null,
         [switch]$SkipProcessCheck,
-        [scriptblock]$LocalAssetResolver = $null
+        [scriptblock]$LocalAssetResolver = $null,
+        [string[]]$ConfirmCustomBuildIds = @(),
+        [string]$PackZipPath = '',
+        [string[]]$ApprovedBundledIds = @(),
+        [string]$PackName = ''
     )
     Assert-ValidModPack -Pack $Pack
 
-    if (-not $SkipProcessCheck) {
-        $proc = Get-Process -Name 'NuclearOption' -ErrorAction SilentlyContinue
-        if ($null -ne $proc) {
-            throw 'Close Nuclear Option before applying a mod pack.'
-        }
-    }
+    Assert-GameNotRunning -Action 'applying a mod pack' -SkipProcessCheck:$SkipProcessCheck
 
     $plan = Get-ModPackPlan -Pack $Pack -GameDir $GameDir -Config $Config -DisableOthers $DisableOthers
 
@@ -2753,23 +4088,48 @@ function Invoke-ModPackApply {
         if (-not $localById.ContainsKey($k)) { $localById[$k] = $lm }
     }
 
+    $confirmCustomSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($cid in @($ConfirmCustomBuildIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        [void]$confirmCustomSet.Add([string]$cid)
+    }
+
     # Build ordered work steps:
     # 1. Blueprinter (install/versionChange/enable)
     # 2. Other plugins (install/versionChange/enable)
     # 3. Addons (install/versionChange/enable)
     # 4. Disables (already ordered addons -> plugins -> Blueprinter)
     $workItems = New-Object System.Collections.Generic.List[object]
+    $disableWork = New-Object System.Collections.Generic.List[object]
+    $unconfirmedCustom = New-Object System.Collections.Generic.List[object]
     foreach ($it in @($plan.install))       { $workItems.Add([pscustomobject]@{ Action = 'install';       Item = $it }) }
     foreach ($it in @($plan.versionChange)) { $workItems.Add([pscustomobject]@{ Action = 'versionChange'; Item = $it }) }
     foreach ($it in @($plan.enable))        { $workItems.Add([pscustomobject]@{ Action = 'enable';        Item = $it }) }
+    foreach ($d in @($plan.disable))        { $disableWork.Add($d) }
+    foreach ($cb in @($plan.customBuilds)) {
+        if ($confirmCustomSet.Contains([string]$cb.id)) {
+            if ($cb.action -eq 'disable') {
+                $disableWork.Add($cb)
+            } elseif ($cb.action -eq 'replaceLocal') {
+                $workItems.Add([pscustomobject]@{ Action = 'install'; Item = $cb })
+            } else {
+                $workItems.Add([pscustomobject]@{ Action = 'versionChange'; Item = $cb })
+            }
+        } else {
+            $unconfirmedCustom.Add($cb)
+        }
+    }
 
     $orderedApply = @($workItems | Sort-Object `
         @{ Expression = { if ($_.Item.id -ieq $script:BlueprinterId) { 0 } elseif ($_.Item.type -eq 'addon') { 2 } else { 1 } } }, `
         @{ Expression = { $_.Item.id } })
 
+    $orderedDisables = @($disableWork | Sort-Object `
+        @{ Expression = { if ($_.type -eq 'addon') { 0 } elseif ($_.id -ieq $script:BlueprinterId) { 2 } else { 1 } } }, `
+        @{ Expression = { $_.id } })
+
     $allSteps = New-Object System.Collections.Generic.List[object]
     foreach ($w in $orderedApply) { $allSteps.Add($w) }
-    foreach ($d in @($plan.disable)) { $allSteps.Add([pscustomobject]@{ Action = 'disable'; Item = $d }) }
+    foreach ($d in $orderedDisables) { $allSteps.Add([pscustomobject]@{ Action = 'disable'; Item = $d }) }
 
     $installedOut = New-Object System.Collections.Generic.List[object]
     $versionChangedOut = New-Object System.Collections.Generic.List[object]
@@ -2780,6 +4140,10 @@ function Invoke-ModPackApply {
     $errorsOut = New-Object System.Collections.Generic.List[object]
 
     foreach ($ae in @($plan.alreadyExact)) { $skippedOut.Add($ae) }
+    foreach ($uc in $unconfirmedCustom) {
+        $skippedOut.Add($uc)
+        $warningsOut.Add("Kept custom build '$($uc.displayName)' ($($uc.currentVersion)) — confirmation required before changing or disabling it.")
+    }
     foreach ($w in @($plan.warnings)) { $warningsOut.Add([string]$w) }
 
     $pluginsDir = Join-Path $GameDir 'BepInEx\plugins'
@@ -2818,6 +4182,15 @@ function Invoke-ModPackApply {
 
             if ($act -eq 'disable') {
                 $lm = $localById[$modId.ToLowerInvariant()]
+                if ([bool](Get-ObjectProperty -Object $lm -Name 'IsCustomBuild' -Default $false) -and -not $confirmCustomSet.Contains($modId)) {
+                    $skippedOut.Add($it)
+                    $warningsOut.Add("Kept custom build '$modName' — confirmation required before disabling it.")
+                    continue
+                }
+                if ([bool](Get-ObjectProperty -Object $lm -Name 'IsCustomBuild' -Default $false) -and (Test-Path -LiteralPath $lm.FolderPath)) {
+                    $lmGhMeta = if ($lm.Source -eq 'GitHub') { Get-ObjectProperty -Object $lm -Name 'ConfigEntry' -Default $null } else { $null }
+                    Backup-ModFolder -ModId $lm.Id -FolderPath $lm.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $lmGhMeta | Out-Null
+                }
                 Set-ModEnabledState -Mod $lm -Enable $false -GameDir $GameDir -SkipProcessCheck | Out-Null
                 $disabledOut.Add([ordered]@{ id = $modId; displayName = $modName })
                 continue
@@ -2872,6 +4245,10 @@ function Invoke-ModPackApply {
                 }
 
                 if (-not $downloadedExact) {
+                    $pmIsCustom = [bool](Get-ObjectProperty -Object $pm -Name 'isCustomBuild' -Default $false)
+                    if ($pmIsCustom) {
+                        throw "Custom build '$modName' ($pmVer) could not be downloaded from its verified link — get this from your friend."
+                    }
                     # Fallback 1: NOMNOM catalog latest
                     $fbUrl = ''
                     $fbFile = ''
@@ -2891,21 +4268,31 @@ function Invoke-ModPackApply {
                         }
                     }
                     # Fallback 2: GitHub latest release
+                    $ghFallbackErr = ''
                     if ([string]::IsNullOrWhiteSpace($fbUrl) -and -not [string]::IsNullOrWhiteSpace($pmRepo) -and $null -ne $State) {
                         $gh = ConvertFrom-GitHubUrl -InputUrl $pmRepo
                         if ($null -ne $gh) {
                             $rel = Get-LatestGitHubRelease -Owner $gh.Owner -Repo $gh.Repo -IncludePrereleases $pmPre -State $State
                             if ($null -ne $rel) {
-                                $sel = Select-ReleaseAsset -Release $rel -ModType $(if ($isAddon) { 'addon' } else { 'plugin' }) -ExistingFileName $pmFileName -AssetPattern $pmPattern
-                                if ($null -ne $sel -and $null -ne $sel.Selected) {
-                                    $fbUrl = [string]$sel.Selected.Url
-                                    $fbFile = [string]$sel.Selected.Name
-                                    $fbVer = [string]$rel.Tag
+                                $relErr = [string](Get-ObjectProperty -Object $rel -Name 'Error' -Default '')
+                                if (-not [string]::IsNullOrWhiteSpace($relErr)) {
+                                    $ghFallbackErr = $relErr
+                                } else {
+                                    $relAssets = @(Get-ObjectProperty -Object $rel -Name 'Assets' -Default @())
+                                    $sel = Select-ReleaseAsset -Assets $relAssets -ModType $(if ($isAddon) { 'addon' } else { 'plugin' }) -ExistingFileName $pmFileName -AssetPattern $pmPattern
+                                    if ($null -ne $sel -and $null -ne $sel.Selected) {
+                                        $fbUrl = [string]$sel.Selected.Url
+                                        $fbFile = [string]$sel.Selected.Name
+                                        $fbVer = [string](Get-ObjectProperty -Object $rel -Name 'Version' -Default $pmVer)
+                                    }
                                 }
                             }
                         }
                     }
                     if ($fbUrl -notmatch '^https?://') {
+                        if (-not [string]::IsNullOrWhiteSpace($ghFallbackErr)) {
+                            throw "Could not download exact version ($pmVer) for '$modName', and GitHub fallback failed: $ghFallbackErr"
+                        }
                         throw "Could not download exact version ($pmVer) or find a fallback release for '$modName'."
                     }
                     if ([string]::IsNullOrWhiteSpace($fbFile)) {
@@ -2925,19 +4312,44 @@ function Invoke-ModPackApply {
             }
 
             try {
-                if ($act -eq 'versionChange' -and $localById.ContainsKey($modId.ToLowerInvariant())) {
-                    $lm = $localById[$modId.ToLowerInvariant()]
-                    if (Test-Path -LiteralPath $lm.FolderPath -PathType Container) {
-                        Backup-ModFolder -ModId $lm.Id -FolderPath $lm.FolderPath -MaxBackups $Config.maxBackupsPerMod | Out-Null
-                    }
-                    if ($lm.Location -eq 'disabled') {
-                        Set-ModEnabledState -Mod $lm -Enable $true -GameDir $GameDir -SkipProcessCheck | Out-Null
-                    }
+                # Check downloaded asset DLL version against pack version before touching installed mod
+                $verCheck = Test-AssetVersionMismatch `
+                    -ExpectedVersion $actualVersion `
+                    -AssetPath $assetPath `
+                    -AssetFileName $actualFileName `
+                    -DownloadUrl $actualUrl `
+                    -ModId $modId `
+                    -IsAddon $isAddon `
+                    -GameDir $GameDir
+                if ($verCheck.Blocked) {
+                    throw $verCheck.Reason
                 }
 
                 $targetRoot = if ($isAddon) { $addonsDir } else { $pluginsDir }
                 $targetFolder = Join-Path $targetRoot $modId
-                $hash = Install-ModAsset -AssetPath $assetPath -AssetFileName $actualFileName -TargetFolder $targetFolder -ModId $modId
+                $backupPath = ''
+                if ($act -eq 'versionChange' -and $localById.ContainsKey($modId.ToLowerInvariant())) {
+                    $lm = $localById[$modId.ToLowerInvariant()]
+                    if (Test-Path -LiteralPath $lm.FolderPath -PathType Container) {
+                        $lmGhMeta = if ($lm.Source -eq 'GitHub') { Get-ObjectProperty -Object $lm -Name 'ConfigEntry' -Default $null } else { $null }
+                        $backupPath = [string](Backup-ModFolder -ModId $lm.Id -FolderPath $lm.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $lmGhMeta)
+                    }
+                    if ($lm.Location -eq 'disabled') {
+                        Set-ModEnabledState -Mod $lm -Enable $true -GameDir $GameDir -SkipProcessCheck | Out-Null
+                    }
+                } elseif (Test-Path -LiteralPath $targetFolder -PathType Container) {
+                    if (-not $confirmCustomSet.Contains($modId)) {
+                        $skippedOut.Add($it)
+                        $warningsOut.Add("Kept existing folder '$modName' (no meta.json) — confirmation required before replacing it.")
+                        continue
+                    }
+                    $backupPath = [string](Backup-ModFolder -ModId $modId -FolderPath $targetFolder -MaxBackups $Config.maxBackupsPerMod)
+                }
+
+                Assert-GameNotRunning -Action 'applying a mod pack' -SkipProcessCheck:$SkipProcessCheck
+                $installNotices = New-Object System.Collections.Generic.List[string]
+                $hash = Install-ModAsset -AssetPath $assetPath -AssetFileName $actualFileName -TargetFolder $targetFolder -ModId $modId -BackupPath $backupPath -Notices $installNotices
+                foreach ($n in $installNotices) { $warningsOut.Add("${modName}: $n") }
 
                 if ($pmSource -eq 'GitHub') {
                     $existingGh = @($Config.githubMods | Where-Object { $_ -and $_.name -ine $modId })
@@ -2970,7 +4382,10 @@ function Invoke-ModPackApply {
                     Write-Utf8NoBom -Path (Join-Path $targetFolder 'meta.json') -Content $metaJson
 
                     if (-not [string]::IsNullOrWhiteSpace($pmPattern) -or $pmPre) {
-                        Set-ModOverride -Config $Config -ModId $modId -IncludePrereleases $pmPre -AssetPattern $pmPattern
+                        Set-ModOverride -Config $Config -ModId $modId -Updates @{
+                            includePrereleases = $pmPre
+                            assetPattern       = $(if ([string]::IsNullOrWhiteSpace($pmPattern)) { $null } else { $pmPattern })
+                        }
                         $configDirty = $true
                     }
                 }
@@ -2980,6 +4395,9 @@ function Invoke-ModPackApply {
                 } else {
                     $versionChangedOut.Add([ordered]@{ id = $modId; displayName = $modName; fromVersion = [string]$it.currentVersion; toVersion = $actualVersion })
                 }
+                $keptRes = Restore-KeptMaps -ModId $modId -TargetFolder $targetFolder
+                if (-not [string]::IsNullOrWhiteSpace($keptRes.Message)) { $warningsOut.Add("${modName}: $($keptRes.Message)") }
+                if (-not [string]::IsNullOrWhiteSpace($keptRes.Warning)) { $warningsOut.Add("${modName}: $($keptRes.Warning)") }
             } finally {
                 if ($cleanupAsset -and $assetPath -and (Test-Path -LiteralPath $assetPath)) {
                     Remove-Item -LiteralPath $assetPath -Force -ErrorAction SilentlyContinue
@@ -2993,6 +4411,165 @@ function Invoke-ModPackApply {
     if ($configDirty) {
         Save-Config -Config $Config
     }
+
+    # Handle bundled local/custom mods from schemaVersion 2 zip (explicit approval required per mod)
+    $approvedBundledSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($bid in @($ApprovedBundledIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        [void]$approvedBundledSet.Add([string]$bid)
+    }
+    $bundledManifestItems = @(Get-ObjectProperty -Object $Pack -Name 'bundledMods' -Default @() | Where-Object { $_ })
+    if ($bundledManifestItems.Count -gt 0) {
+        $toInstallBundled = New-Object System.Collections.Generic.List[object]
+        foreach ($bm in $bundledManifestItems) {
+            $bId = [string](Get-ObjectProperty -Object $bm -Name 'id' -Default '')
+            $bName = [string](Get-ObjectProperty -Object $bm -Name 'displayName' -Default $bId)
+            if ($approvedBundledSet.Contains($bId)) {
+                $existingLocal = if ($localById.ContainsKey($bId.ToLowerInvariant())) { $localById[$bId.ToLowerInvariant()] } else { $null }
+                if ($null -ne $existingLocal -and [bool](Get-ObjectProperty -Object $existingLocal -Name 'IsCustomBuild' -Default $false) -and -not $confirmCustomSet.Contains($bId)) {
+                    $skippedOut.Add([ordered]@{ id = $bId; displayName = $bName; reason = 'Replaces custom build without confirmation' })
+                    $warningsOut.Add("Kept custom build '$bName' ($($existingLocal.Version)) — replacing it with a bundled mod requires confirmCustomBuild confirmation.")
+                    continue
+                }
+                $toInstallBundled.Add($bm)
+            } else {
+                $skippedOut.Add([ordered]@{ id = $bId; displayName = $bName; reason = 'Bundled mod not approved' })
+                $warningsOut.Add("Skipped bundled mod '$bName' — explicit approval is required before installing bundled files.")
+            }
+        }
+        if ($toInstallBundled.Count -gt 0) {
+            if ([string]::IsNullOrWhiteSpace($PackZipPath) -or -not (Test-Path -LiteralPath $PackZipPath -PathType Leaf)) {
+                throw 'Bundled mods were approved, but the mod pack .zip file is not available.'
+            }
+            # Validate all hashes & paths in the zip before extracting anything
+            Read-ModPackZip -ZipPath $PackZipPath | Out-Null
+
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($PackZipPath)
+            try {
+                $entryMap = @{}
+                foreach ($e in $zip.Entries) {
+                    $norm = ($e.FullName -replace '\\', '/')
+                    if (-not $norm.EndsWith('/')) { $entryMap[$norm.ToLowerInvariant()] = $e }
+                }
+
+                foreach ($bm in $toInstallBundled) {
+                    $bId = [string](Get-ObjectProperty -Object $bm -Name 'id' -Default '')
+                    $bName = [string](Get-ObjectProperty -Object $bm -Name 'displayName' -Default $bId)
+                    $bType = [string](Get-ObjectProperty -Object $bm -Name 'type' -Default 'plugin')
+                    $bKind = [string](Get-ObjectProperty -Object $bm -Name 'kind' -Default 'folder')
+                    $bVer = [string](Get-ObjectProperty -Object $bm -Name 'version' -Default 'local')
+                    $bFiles = @(Get-ObjectProperty -Object $bm -Name 'files' -Default @() | Where-Object { $_ })
+
+                    try {
+                        $targetRoot = if ($bType -eq 'addon') { $addonsDir } else { $pluginsDir }
+                        if (-not (Test-Path -LiteralPath $targetRoot)) {
+                            New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
+                        }
+                        if ($bKind -eq 'file') {
+                            $f = $bFiles[0]
+                            $relPath = [string]$f.path
+                            if (-not (Test-IsSafeRelativePath -RelPath $relPath) -or $relPath -match '[/\\]') {
+                                throw "Unsafe loose file path '$relPath'."
+                            }
+                            $destFile = Join-Path $targetRoot $relPath
+                            $fullDest = [System.IO.Path]::GetFullPath($destFile)
+                            $fullRoot = [System.IO.Path]::GetFullPath($targetRoot)
+                            if (-not $fullDest.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                throw "Blocked path outside target folder: '$relPath'."
+                            }
+                            if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                                Backup-ModFolder -ModId $bId -FolderPath $destFile -MaxBackups $Config.maxBackupsPerMod | Out-Null
+                            }
+                            $zipKey = ("local-mods/$bId/$relPath").ToLowerInvariant()
+                            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entryMap[$zipKey], $destFile, $true)
+                            $installedOut.Add([ordered]@{ id = $bId; displayName = $bName; version = $bVer; bundled = $true })
+                        } else {
+                            $targetFolder = Join-Path $targetRoot $bId
+                            $fullFolder = [System.IO.Path]::GetFullPath($targetFolder)
+                            $fullRoot = [System.IO.Path]::GetFullPath($targetRoot)
+                            if (-not $fullFolder.StartsWith($fullRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                throw "Blocked mod folder outside target root: '$bId'."
+                            }
+                            $existed = Test-Path -LiteralPath $targetFolder -PathType Container
+                            $bBackup = ''
+                            if ($existed) {
+                                $bBackup = [string](Backup-ModFolder -ModId $bId -FolderPath $targetFolder -MaxBackups $Config.maxBackupsPerMod)
+                            } else {
+                                New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
+                            }
+                            $bCleared = $false
+                            try {
+                                if ($existed) {
+                                    $bCleared = $true
+                                    Clear-ModPayload -TargetFolder $targetFolder -ModId $bId
+                                }
+                                foreach ($f in $bFiles) {
+                                    $relPath = ([string]$f.path) -replace '\\', '/'
+                                    if (-not (Test-IsSafeRelativePath -RelPath $relPath)) {
+                                        throw "Unsafe bundled file path '$relPath'."
+                                    }
+                                    $destPath = Join-Path $targetFolder ($relPath -replace '/', '\')
+                                    $fullDest = [System.IO.Path]::GetFullPath($destPath)
+                                    if (-not $fullDest.StartsWith($fullFolder, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                        throw "Blocked path outside target folder: '$relPath'."
+                                    }
+                                    $zipKey = ("local-mods/$bId/$relPath").ToLowerInvariant()
+                                    if ([System.IO.Path]::GetExtension($destPath) -ieq '.cfg' -and (Test-Path -LiteralPath $destPath -PathType Leaf)) {
+                                        $tmpCfg = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-bcfg-" + [guid]::NewGuid().ToString('N') + '.cfg')
+                                        try {
+                                            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entryMap[$zipKey], $tmpCfg, $true)
+                                            if ((Get-Sha256HashString -FilePath $destPath) -ne (Get-Sha256HashString -FilePath $tmpCfg)) {
+                                                Copy-Item -LiteralPath $tmpCfg -Destination "$destPath.new" -Force
+                                                $warningsOut.Add("${bName}: Preserved existing '$relPath'; saved new package config as '$relPath.new'.")
+                                            }
+                                        } finally {
+                                            if (Test-Path -LiteralPath $tmpCfg) { Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue }
+                                        }
+                                        continue
+                                    }
+                                    $destParent = Split-Path -Parent $destPath
+                                    if (-not (Test-Path -LiteralPath $destParent)) {
+                                        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                                    }
+                                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entryMap[$zipKey], $destPath, $true)
+                                }
+                            } catch {
+                                $bOrigErr = $_.Exception.Message
+                                if ($bCleared -and $existed -and -not [string]::IsNullOrWhiteSpace($bBackup)) {
+                                    $bRestoreFailed = New-Object System.Collections.Generic.List[string]
+                                    try { Restore-ModBackup -ModId $bId -BackupPath $bBackup -TargetFolder $targetFolder -ContinueOnLocked -FailedItems $bRestoreFailed } catch { }
+                                    if ($bRestoreFailed.Count -gt 0) {
+                                        throw "$bOrigErr (Previous version restored except locked item(s): $($bRestoreFailed -join ', '))"
+                                    }
+                                }
+                                throw
+                            }
+                            if ($existed) {
+                                $versionChangedOut.Add([ordered]@{ id = $bId; displayName = $bName; fromVersion = 'existing'; toVersion = $bVer; bundled = $true })
+                            } else {
+                                $installedOut.Add([ordered]@{ id = $bId; displayName = $bName; version = $bVer; bundled = $true })
+                            }
+                            $bKeptRes = Restore-KeptMaps -ModId $bId -TargetFolder $targetFolder
+                            if (-not [string]::IsNullOrWhiteSpace($bKeptRes.Message)) { $warningsOut.Add("${bName}: $($bKeptRes.Message)") }
+                            if (-not [string]::IsNullOrWhiteSpace($bKeptRes.Warning)) { $warningsOut.Add("${bName}: $($bKeptRes.Warning)") }
+                        }
+                    } catch {
+                        $errorsOut.Add([ordered]@{ id = $bId; displayName = $bName; action = 'bundled'; error = $_.Exception.Message })
+                    }
+                }
+            } finally {
+                $zip.Dispose()
+            }
+        }
+    }
+
+    $impLogEntries = New-Object System.Collections.Generic.List[object]
+    foreach ($x in $installedOut)      { $impLogEntries.Add([ordered]@{ id = [string]$x['id']; oldVersion = 'none'; newVersion = [string]$x['version']; result = 'installed' }) }
+    foreach ($x in $versionChangedOut) { $impLogEntries.Add([ordered]@{ id = [string]$x['id']; oldVersion = [string]$x['fromVersion']; newVersion = [string]$x['toVersion']; result = 'versionChanged' }) }
+    foreach ($x in $enabledOut)        { $impLogEntries.Add([ordered]@{ id = [string]$x['id']; oldVersion = [string]$x['version']; newVersion = [string]$x['version']; result = 'enabled' }) }
+    foreach ($x in $disabledOut)       { $impLogEntries.Add([ordered]@{ id = [string]$x['id']; oldVersion = 'enabled'; newVersion = 'disabled'; result = 'disabled' }) }
+    foreach ($x in $errorsOut)         { $impLogEntries.Add([ordered]@{ id = [string]$x['id']; oldVersion = '-'; newVersion = '-'; result = "error: $($x['error'])" }) }
+    $logPackName = if (-not [string]::IsNullOrWhiteSpace($PackName)) { $PackName } elseif (-not [string]::IsNullOrWhiteSpace($PackZipPath)) { [System.IO.Path]::GetFileName($PackZipPath) } else { 'modpack.json' }
+    Write-ModPackLog -Action 'import' -PackName $logPackName -Entries @($impLogEntries.ToArray())
 
     return [ordered]@{
         installed      = [object[]]$installedOut.ToArray()
@@ -3307,11 +4884,14 @@ function Invoke-UpdateWorkflow {
                 }
 
                 Write-Host ("Updating {0}: {1} -> {2} ({3})..." -f $m.Id, $m.Version, $rel.Version, $asset.Name) -ForegroundColor Cyan
+                Assert-GameNotRunning -Action 'updating mods'
                 $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $asset.Name)
                 try {
                     Invoke-DownloadFile -Url $asset.Url -DestinationPath $tmpFile
-                    $backupPath = Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $Config.maxBackupsPerMod
-                    $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $asset.Name -TargetFolder $m.FolderPath -ModId $m.Id
+                    Assert-GameNotRunning -Action 'updating mods'
+                    $cliGhMeta = if ($m.Source -eq 'GitHub') { Get-ObjectProperty -Object $m -Name 'ConfigEntry' -Default $null } else { $null }
+                    $backupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $cliGhMeta)
+                    $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $asset.Name -TargetFolder $m.FolderPath -ModId $m.Id -BackupPath $backupPath
 
                     if ($m.Source -eq 'NOMM') {
                         Update-ModMetaJson -MetaPath $m.MetaPath -ExistingMeta $m.Meta -Version $rel.Version -FileName $asset.Name -DownloadUrl $asset.Url -Hash $hash -IsPreRelease $rel.IsPre
@@ -3420,6 +5000,10 @@ function Invoke-AddGitHubModWorkflow {
     $modName = if ($null -ne $existingNomnom) { $existingNomnom.Id } else { $gh.Repo }
     $pluginsDir = Join-Path $script:ResolvedGameDir 'BepInEx\plugins'
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
+    $preTargetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
+    if (Test-Path -LiteralPath $preTargetFolder) {
+        Assert-GameNotRunning -Action 'overwriting an installed mod'
+    }
 
     $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $asset.Name)
     try {
@@ -3433,7 +5017,17 @@ function Invoke-AddGitHubModWorkflow {
             }
         }
         $targetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
-        $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $asset.Name -TargetFolder $targetFolder -ModId $modName
+        $addBackupPath = ''
+        if (Test-Path -LiteralPath $targetFolder) {
+            Assert-GameNotRunning -Action 'overwriting an installed mod'
+            $existingGhEntry = @($Config.githubMods | Where-Object { $_ -and ($_.name -ieq $modName -or $_.repo -ieq $gh.Key) }) | Select-Object -First 1
+            $addBackupPath = [string](Backup-ModFolder -ModId $modName -FolderPath $targetFolder -MaxBackups $Config.maxBackupsPerMod -GitHubMetadata $existingGhEntry)
+            if ([string]::IsNullOrWhiteSpace($addBackupPath)) {
+                throw "Failed to create backup before overwriting '$modName'."
+            }
+            Write-Host ("Backup saved to {0}" -f $addBackupPath) -ForegroundColor DarkCyan
+        }
+        $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $asset.Name -TargetFolder $targetFolder -ModId $modName -BackupPath $addBackupPath
 
         if ($null -ne $existingNomnom) {
             $nArt = if ($usePre -and $null -ne $existingNomnom.LatestAny) { $existingNomnom.LatestAny } else { $existingNomnom.LatestStable }
@@ -3471,6 +5065,13 @@ function Invoke-AddGitHubModWorkflow {
             })
             Save-Config -Config $Config
             Write-Host ("Installed & tracking GitHub-only mod '{0}' ({1})!" -f $modName, $ghRel.Version) -ForegroundColor Green
+        }
+        $cliKeptRes = Restore-KeptMaps -ModId $modName -TargetFolder $targetFolder
+        if (-not [string]::IsNullOrWhiteSpace($cliKeptRes.Message)) {
+            Write-Host ("  {0}" -f $cliKeptRes.Message) -ForegroundColor Green
+        }
+        if (-not [string]::IsNullOrWhiteSpace($cliKeptRes.Warning)) {
+            Write-Host ("  Warning: {0}" -f $cliKeptRes.Warning) -ForegroundColor Yellow
         }
     } finally {
         if (Test-Path -LiteralPath $tmpFile) {
@@ -3597,13 +5198,19 @@ function Invoke-RollbackMenu {
     if (-not [int]::TryParse($sp, [ref]$sn) -or $sn -lt 1 -or $sn -gt $snaps.Count) { return }
 
     $installed = Get-InstalledMods -GameDir $script:ResolvedGameDir -Config $Config
-    $match = (@($installed.NommMods) + @($installed.GitHubMods)) | Where-Object { (Get-SafeFileName -Name $_.Id) -ieq $chosenDir.Name } | Select-Object -First 1
+    $match = (@($installed.NommMods) + @($installed.GitHubMods) + @($installed.LocalMods)) | Where-Object { (Get-SafeFileName -Name $_.Id) -ieq $chosenDir.Name } | Select-Object -First 1
     if ($null -eq $match) {
         Write-Host ("Could not find installed folder for '{0}'." -f $chosenDir.Name) -ForegroundColor Red
         return
     }
-    Restore-ModBackup -ModId $match.Id -BackupPath $snaps[$sn - 1].FullName -TargetFolder $match.FolderPath
+    $rbRes = Invoke-ModRollback -Mod $match -BackupPath $snaps[$sn - 1].FullName -Config $Config -GameDir $script:ResolvedGameDir
     Write-Host ("Restored '{0}' from backup {1}!" -f $match.Id, $snaps[$sn - 1].Name) -ForegroundColor Green
+    if ($null -ne $rbRes.KeptMaps -and -not [string]::IsNullOrWhiteSpace($rbRes.KeptMaps.Message)) {
+        Write-Host ("  {0}" -f $rbRes.KeptMaps.Message) -ForegroundColor Green
+    }
+    if (-not [string]::IsNullOrWhiteSpace($rbRes.Warning)) {
+        Write-Host ("  Warning: {0}" -f $rbRes.Warning) -ForegroundColor Yellow
+    }
 }
 
 function Invoke-SettingsMenu {

@@ -59,6 +59,7 @@ $script:GuiConfig = Load-Config
 $script:GuiState = Load-State
 $script:LastScan = $null
 $script:LastAddPreview = $null
+$script:UploadedModPacks = @{}
 $script:ReadmeCache = @{}
 
 function Get-GitHubRawReadmeCandidates {
@@ -232,38 +233,90 @@ function Read-HttpRequest {
         }
     }
 
-    $contentLength = 0
+    $contentLength = [long]0
     if ($headers.ContainsKey('Content-Length')) {
-        [void][int]::TryParse($headers['Content-Length'], [ref]$contentLength)
+        [void][long]::TryParse($headers['Content-Length'], [ref]$contentLength)
     }
 
     $bodyText = ''
+    $bodyFilePath = ''
+    $streamToFile = ($method -eq 'POST' -and $path -eq '/api/modpack/upload')
     if ($contentLength -gt 0) {
         $bodyStart = $headerEnd + $sepLen
         $alreadyHave = [Math]::Max(0, $allBytes.Length - $bodyStart)
-        $bodyBytes = New-Object byte[] $contentLength
-        if ($alreadyHave -gt 0) {
-            $copyLen = [Math]::Min($alreadyHave, $contentLength)
-            [System.Buffer]::BlockCopy($allBytes, $bodyStart, $bodyBytes, 0, $copyLen)
-            $offset = $copyLen
+        if ($streamToFile) {
+            $bodyFilePath = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-mp-upload-" + [guid]::NewGuid().ToString('N') + '.bin')
+            $fsOut = [System.IO.File]::Open($bodyFilePath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $written = [long]0
+                if ($alreadyHave -gt 0) {
+                    $initLen = [int][Math]::Min([long]$alreadyHave, $contentLength)
+                    $fsOut.Write($allBytes, $bodyStart, $initLen)
+                    $written += $initLen
+                }
+                $chunk = New-Object byte[] 65536
+                while ($written -lt $contentLength) {
+                    $toRead = [int][Math]::Min([long]$chunk.Length, ($contentLength - $written))
+                    $r = $Stream.Read($chunk, 0, $toRead)
+                    if ($r -le 0) { break }
+                    $fsOut.Write($chunk, 0, $r)
+                    $written += $r
+                }
+            } finally {
+                $fsOut.Dispose()
+            }
         } else {
-            $offset = 0
+            $bodyBytes = New-Object byte[] ([int]$contentLength)
+            if ($alreadyHave -gt 0) {
+                $copyLen = [Math]::Min($alreadyHave, [int]$contentLength)
+                [System.Buffer]::BlockCopy($allBytes, $bodyStart, $bodyBytes, 0, $copyLen)
+                $offset = $copyLen
+            } else {
+                $offset = 0
+            }
+            while ($offset -lt $contentLength) {
+                $r = $Stream.Read($bodyBytes, $offset, ([int]$contentLength - $offset))
+                if ($r -le 0) { break }
+                $offset += $r
+            }
+            $bodyText = [System.Text.Encoding]::UTF8.GetString($bodyBytes, 0, $offset)
         }
-        while ($offset -lt $contentLength) {
-            $r = $Stream.Read($bodyBytes, $offset, ($contentLength - $offset))
-            if ($r -le 0) { break }
-            $offset += $r
-        }
-        $bodyText = [System.Text.Encoding]::UTF8.GetString($bodyBytes, 0, $offset)
     }
 
     return [pscustomobject]@{
-        Method      = $method
-        Path        = $path
-        QueryString = $query
-        Headers     = $headers
-        Body        = $bodyText
+        Method       = $method
+        Path         = $path
+        QueryString  = $query
+        Headers      = $headers
+        Body         = $bodyText
+        BodyFilePath = $bodyFilePath
     }
+}
+
+function Write-FileStreamResponse {
+    param(
+        [Parameter(Mandatory = $true)][System.Net.Sockets.NetworkStream]$Stream,
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$ContentType = 'application/zip',
+        [string]$DownloadFileName = 'modpack.zip'
+    )
+    $fi = Get-Item -LiteralPath $FilePath
+    $safeName = ($DownloadFileName -replace '["\r\n\\]', '_')
+    $headerStr = "HTTP/1.1 200 OK`r`nContent-Type: $ContentType`r`nContent-Disposition: attachment; filename=`"$safeName`"`r`nContent-Length: $($fi.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
+    $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($headerStr)
+    $Stream.Write($headerBytes, 0, $headerBytes.Length)
+    $fsIn = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        $buf = New-Object byte[] 65536
+        while ($true) {
+            $r = $fsIn.Read($buf, 0, $buf.Length)
+            if ($r -le 0) { break }
+            $Stream.Write($buf, 0, $r)
+        }
+    } finally {
+        $fsIn.Dispose()
+    }
+    $Stream.Flush()
 }
 
 function Write-TcpHttpResponse {
@@ -408,8 +461,10 @@ function Build-StatusPayload {
             repo               = $repoDisplay
             installedVersion   = [string]$m.Version
             metaVersion        = [string](Get-ObjectProperty -Object $m -Name 'MetaVersion' -Default $m.Version)
-            isCustomBuild      = [bool](Get-ObjectProperty -Object $m -Name 'IsCustomBuild' -Default $false)
-            customBuildReason  = [string](Get-ObjectProperty -Object $m -Name 'CustomBuildReason' -Default '')
+            isCustomBuild         = [bool](Get-ObjectProperty -Object $m -Name 'IsCustomBuild' -Default $false)
+            customBuildReason     = [string](Get-ObjectProperty -Object $m -Name 'CustomBuildReason' -Default '')
+            hasVersionMismatch    = [bool](Get-ObjectProperty -Object $m -Name 'HasVersionMismatch' -Default $false)
+            versionMismatchReason = [string](Get-ObjectProperty -Object $m -Name 'VersionMismatchReason' -Default '')
             dllFileName        = [string](Get-ObjectProperty -Object $m -Name 'DllFileName' -Default '')
             dllPluginName      = [string](Get-ObjectProperty -Object $m -Name 'DllPluginName' -Default '')
             dllPluginVersion   = [string](Get-ObjectProperty -Object $m -Name 'DllPluginVersion' -Default '')
@@ -621,6 +676,18 @@ try {
                     $script:LastScan = Invoke-ModScan -Config $script:GuiConfig -State $script:GuiState -Quiet
                 }
 
+                try {
+                    Assert-GameNotRunning -Action 'updating mods'
+                } catch {
+                    $blockedPayload = [ordered]@{ ok = $false; error = $_.Exception.Message; results = @() }
+                    if ($isStream) {
+                        Write-NdjsonEvent -Stream $res -Object ([ordered]@{ type = 'done'; data = $blockedPayload })
+                    } else {
+                        Write-JsonResponse -Response $res -StatusCode 409 -Data $blockedPayload
+                    }
+                    continue
+                }
+
                 $outcomes = New-Object System.Collections.Generic.List[object]
                 $totalItems = $requestedItems.Count
                 $idxItem = 0
@@ -699,10 +766,13 @@ try {
                             try {
                                 & $emit "Downloading $($selectedAsset.Name) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
                                 Invoke-DownloadFile -Url $selectedAsset.Url -DestinationPath $tmpFile
+                                Assert-GameNotRunning -Action 'updating mods'
                                 & $emit "Backing up $($m.Id) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
-                                Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $script:GuiConfig.maxBackupsPerMod | Out-Null
+                                $updGhMeta = if ($m.Source -eq 'GitHub') { Get-ObjectProperty -Object $m -Name 'ConfigEntry' -Default $null } else { $null }
+                                $updBackupPath = [string](Backup-ModFolder -ModId $m.Id -FolderPath $m.FolderPath -MaxBackups $script:GuiConfig.maxBackupsPerMod -GitHubMetadata $updGhMeta)
                                 & $emit "Installing $($m.Id) $($rel.Version) ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
-                                $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $selectedAsset.Name -TargetFolder $m.FolderPath -ModId $m.Id
+                                $updNotices = New-Object System.Collections.Generic.List[string]
+                                $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $selectedAsset.Name -TargetFolder $m.FolderPath -ModId $m.Id -BackupPath $updBackupPath -Notices $updNotices
 
                                 if ($m.Source -eq 'NOMM') {
                                     Update-ModMetaJson -MetaPath $m.MetaPath -ExistingMeta $m.Meta -Version $rel.Version -FileName $selectedAsset.Name -DownloadUrl $selectedAsset.Url -Hash $hash -IsPreRelease $rel.IsPre
@@ -862,6 +932,15 @@ try {
                 $modName = if ($null -ne $existingNomnom) { [string]$existingNomnom.Id } else { [string]$gh.Repo }
                 $pluginsDir = Join-Path $script:ResolvedGameDir 'BepInEx\plugins'
                 $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
+                $preTargetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
+                if (Test-Path -LiteralPath $preTargetFolder) {
+                    try {
+                        Assert-GameNotRunning -Action 'overwriting an installed mod'
+                    } catch {
+                        & $replyDone ([ordered]@{ ok = $false; error = $_.Exception.Message }) 409
+                        continue
+                    }
+                }
 
                 $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $picked.Name)
                 try {
@@ -880,7 +959,17 @@ try {
                         & $emit "Installing files to $modType folder..." 3 4
                     }
                     $targetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
-                    $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $picked.Name -TargetFolder $targetFolder -ModId $modName
+                    $addBackupPath = ''
+                    if (Test-Path -LiteralPath $targetFolder) {
+                        Assert-GameNotRunning -Action 'overwriting an installed mod'
+                        & $emit "Backing up existing $modName..." 3 4
+                        $existingGhEntry = @($script:GuiConfig.githubMods | Where-Object { $_ -and ($_.name -ieq $modName -or $_.repo -ieq $gh.Key) }) | Select-Object -First 1
+                        $addBackupPath = [string](Backup-ModFolder -ModId $modName -FolderPath $targetFolder -MaxBackups $script:GuiConfig.maxBackupsPerMod -GitHubMetadata $existingGhEntry)
+                        if ([string]::IsNullOrWhiteSpace($addBackupPath)) {
+                            throw "Failed to create backup before overwriting '$modName'."
+                        }
+                    }
+                    $hash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $picked.Name -TargetFolder $targetFolder -ModId $modName -BackupPath $addBackupPath
                     & $emit 'Saving metadata...' 4 4
                     if ($null -ne $existingNomnom) {
                         $nArt = if ($usePre -and $null -ne $existingNomnom.LatestAny) { $existingNomnom.LatestAny } else { $existingNomnom.LatestStable }
@@ -899,7 +988,8 @@ try {
                             -Dependencies $deps `
                             -Incompatibilities $incomp
                         Write-Utf8NoBom -Path (Join-Path $targetFolder 'meta.json') -Content $metaJson
-                        $msg = "Installed '$($existingNomnom.Id)' ($($ghRel.Version)) in NOMM-compatible format."
+                        $bakNote = if (-not [string]::IsNullOrWhiteSpace($addBackupPath)) { ' (backup saved)' } else { '' }
+                        $msg = "Installed '$($existingNomnom.Id)' ($($ghRel.Version)) in NOMM-compatible format$bakNote."
                     } else {
                         $script:GuiConfig.githubMods = @($script:GuiConfig.githubMods | Where-Object { $_.repo -ine $gh.Key })
                         $script:GuiConfig.githubMods = @($script:GuiConfig.githubMods) + ([pscustomobject]@{
@@ -915,10 +1005,14 @@ try {
                         })
                         Save-Config -Config $script:GuiConfig
                         $typeLabel = if ($modType -eq 'addon') { 'Blueprinter Addon' } else { 'BepInEx Plugin' }
-                        $msg = "Installed '$modName' ($($ghRel.Version)) as $typeLabel."
+                        $bakNote = if (-not [string]::IsNullOrWhiteSpace($addBackupPath)) { ' (backup saved)' } else { '' }
+                        $msg = "Installed '$modName' ($($ghRel.Version)) as $typeLabel$bakNote."
                     }
+                    $keptRes = Restore-KeptMaps -ModId $modName -TargetFolder $targetFolder
+                    if (-not [string]::IsNullOrWhiteSpace($keptRes.Message)) { $msg = "$msg $($keptRes.Message)" }
+                    if (-not [string]::IsNullOrWhiteSpace($keptRes.Warning)) { $msg = "$msg Warning: $($keptRes.Warning)" }
                     Write-AppLog -Message $msg
-                    & $replyDone ([ordered]@{ ok = $true; id = $modName; version = $ghRel.Version; installedType = $modType; message = $msg }) 200
+                    & $replyDone ([ordered]@{ ok = $true; id = $modName; version = $ghRel.Version; installedType = $modType; message = $msg; warning = $keptRes.Warning }) 200
                 } catch {
                     Write-AppLog -Level 'ERROR' -Message "GUI add/install failed: $($_.Exception.Message)"
                     & $replyDone ([ordered]@{ ok = $false; error = $_.Exception.Message }) 500
@@ -1135,8 +1229,17 @@ try {
                         continue
                     }
                     $rec = $nomnom.ById[$id.ToLowerInvariant()]
-                    $iRes = Install-NomnomMod -NomnomRecord $rec -GameDir $script:ResolvedGameDir -IncludePrereleases $usePre -ProgressCallback $emit
-                    $msg = "Installed '$($iRes.DisplayName)' ($($iRes.Version))."
+                    $iRes = Install-NomnomMod -NomnomRecord $rec -GameDir $script:ResolvedGameDir -IncludePrereleases $usePre -ProgressCallback $emit -MaxBackups $script:GuiConfig.maxBackupsPerMod
+                    $bakNote = if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty -Object $iRes -Name 'BackupPath' -Default ''))) { ' (backup saved)' } else { '' }
+                    $msg = "Installed '$($iRes.DisplayName)' ($($iRes.Version))$bakNote."
+                    $kmWarn = ''
+                    if ($null -ne $iRes.KeptMaps) {
+                        if (-not [string]::IsNullOrWhiteSpace($iRes.KeptMaps.Message)) { $msg = "$msg $($iRes.KeptMaps.Message)" }
+                        if (-not [string]::IsNullOrWhiteSpace($iRes.KeptMaps.Warning)) {
+                            $kmWarn = [string]$iRes.KeptMaps.Warning
+                            $msg = "$msg Warning: $kmWarn"
+                        }
+                    }
                     Write-AppLog -Message $msg
                     & $replyDone ([ordered]@{
                         ok          = $true
@@ -1145,6 +1248,7 @@ try {
                         version     = $iRes.Version
                         location    = $iRes.Location
                         message     = $msg
+                        warning     = $kmWarn
                     }) 200
                 } catch {
                     Write-AppLog -Level 'ERROR' -Message "Catalog install failed for '$id': $($_.Exception.Message)"
@@ -1229,9 +1333,14 @@ try {
                 }
                 try {
                     $uRes = Remove-InstalledMod -Mod $target -GameDir $script:ResolvedGameDir -Config $script:GuiConfig
-                    $msg = "Uninstalled '$($target.Id)' (backup saved)."
+                    $keptMaps = [string](Get-ObjectProperty -Object $uRes -Name 'KeptMapsPath' -Default '')
+                    $msg = if (-not [string]::IsNullOrWhiteSpace($keptMaps)) {
+                        "Uninstalled '$($target.Id)' (backup saved; maps kept in $keptMaps)."
+                    } else {
+                        "Uninstalled '$($target.Id)' (backup saved)."
+                    }
                     Write-AppLog -Message $msg
-                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; id = $target.Id; message = $msg; backupPath = $uRes.BackupPath })
+                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; id = $target.Id; message = $msg; backupPath = $uRes.BackupPath; keptMapsPath = $keptMaps })
                 } catch {
                     Write-JsonResponse -Response $res -StatusCode 409 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
                 }
@@ -1272,9 +1381,20 @@ try {
                     Write-JsonResponse -Response $res -StatusCode 404 -Data ([ordered]@{ ok = $false; error = "Installed mod '$id' not found." })
                     continue
                 }
-                Restore-ModBackup -ModId $match.Id -BackupPath $backupPath -TargetFolder $match.FolderPath
-                Write-AppLog -Message "Rolled back '$($match.Id)' to backup $backupName"
-                Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; message = "Restored '$($match.Id)' from $backupName." })
+                try {
+                    $rbRes = Invoke-ModRollback -Mod $match -BackupPath $backupPath -Config $script:GuiConfig -GameDir $script:ResolvedGameDir
+                    $msg = "Restored '$($match.Id)' from $backupName."
+                    if ($null -ne $rbRes.KeptMaps -and -not [string]::IsNullOrWhiteSpace($rbRes.KeptMaps.Message)) {
+                        $msg = "$msg $($rbRes.KeptMaps.Message)"
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($rbRes.Warning)) {
+                        $msg = "$msg Warning: $($rbRes.Warning)"
+                    }
+                    Write-AppLog -Message "Rolled back '$($match.Id)' to backup $backupName"
+                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; message = $msg; warning = $rbRes.Warning })
+                } catch {
+                    Write-JsonResponse -Response $res -StatusCode 409 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
+                }
                 continue
             }
 
@@ -1463,19 +1583,135 @@ try {
                     $nomnomIdx = $script:LastScan.NomnomIndex
                 }
                 $pack = Export-ModPack -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -NomnomIndex $nomnomIdx
+                $bundleable = Get-BundleableModOptions -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -NomnomIndex $nomnomIdx
                 $fname = "nuclear-option-modpack-$(Get-Date -Format 'yyyy-MM-dd').json"
                 Write-JsonResponse -Response $res -Data ([ordered]@{
-                    ok       = $true
-                    pack     = $pack
-                    fileName = $fname
+                    ok             = $true
+                    pack           = $pack
+                    bundleableMods = [object[]]$bundleable
+                    fileName       = $fname
                 })
+                continue
+            }
+
+            if ($method -eq 'POST' -and $path -eq '/api/modpack/log-export') {
+                $body = Read-RequestJson -Request $req
+                $packName = [string](Get-ObjectProperty -Object $body -Name 'fileName' -Default 'nuclear-option-modpack.json')
+                $packObj = Get-ObjectProperty -Object $body -Name 'pack'
+                $entries = @()
+                if ($null -ne $packObj) {
+                    $entries = @(Get-ObjectProperty -Object $packObj -Name 'mods' -Default @() | ForEach-Object {
+                        [ordered]@{
+                            id         = [string](Get-ObjectProperty -Object $_ -Name 'id' -Default '')
+                            oldVersion = [string](Get-ObjectProperty -Object $_ -Name 'version' -Default '-')
+                            newVersion = [string](Get-ObjectProperty -Object $_ -Name 'version' -Default '-')
+                            result     = if ([string](Get-ObjectProperty -Object $_ -Name 'sourceStatus' -Default '') -eq 'unverified') { 'exported-unverified' } else { 'exported' }
+                        }
+                    })
+                }
+                Write-ModPackLog -Action 'export' -PackName $packName -Entries $entries
+                Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true })
+                continue
+            }
+
+            if ($method -eq 'POST' -and $path -eq '/api/modpack/verify-source') {
+                $body = Read-RequestJson -Request $req
+                $modId = [string](Get-ObjectProperty -Object $body -Name 'modId' -Default '')
+                $url = [string](Get-ObjectProperty -Object $body -Name 'url' -Default '')
+                if ([string]::IsNullOrWhiteSpace($modId) -or [string]::IsNullOrWhiteSpace($url)) {
+                    Write-JsonResponse -Response $res -StatusCode 400 -Data ([ordered]@{ ok = $false; error = 'Both modId and url are required.' })
+                    continue
+                }
+                $vRes = Set-VerifiedCustomModSource -ModId $modId -Url $url -GameDir $script:ResolvedGameDir -Config $script:GuiConfig
+                if ($vRes.Ok) {
+                    Write-JsonResponse -Response $res -Data ([ordered]@{
+                        ok       = $true
+                        modId    = $vRes.ModId
+                        url      = $vRes.Url
+                        fileName = $vRes.FileName
+                        repo     = $vRes.Repo
+                        version  = $vRes.Version
+                    })
+                } else {
+                    Write-JsonResponse -Response $res -StatusCode 400 -Data ([ordered]@{
+                        ok              = $false
+                        error           = [string]$vRes.Error
+                        expectedVersion = [string](Get-ObjectProperty -Object $vRes -Name 'ExpectedVersion' -Default '')
+                        actualVersion   = [string](Get-ObjectProperty -Object $vRes -Name 'ActualVersion' -Default '')
+                    })
+                }
+                continue
+            }
+
+            if ($method -eq 'POST' -and $path -eq '/api/modpack/export/zip') {
+                $body = Read-RequestJson -Request $req
+                $incIds = @(Get-ObjectProperty -Object $body -Name 'includeModIds' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { [string]$_ })
+                $nomnomIdx = $null
+                if ($null -ne $script:LastScan -and $null -ne $script:LastScan.PSObject.Properties['NomnomIndex']) {
+                    $nomnomIdx = $script:LastScan.NomnomIndex
+                }
+                $fname = "nuclear-option-modpack-$(Get-Date -Format 'yyyy-MM-dd').zip"
+                $tmpZip = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-mp-exp-" + [guid]::NewGuid().ToString('N') + '.zip')
+                try {
+                    Export-ModPackZip -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -DestinationZip $tmpZip -IncludeModIds $incIds -NomnomIndex $nomnomIdx | Out-Null
+                    Write-FileStreamResponse -Stream $res -FilePath $tmpZip -ContentType 'application/zip' -DownloadFileName $fname
+                } catch {
+                    Write-JsonResponse -Response $res -StatusCode 500 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
+                } finally {
+                    if (Test-Path -LiteralPath $tmpZip) { Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue }
+                }
+                continue
+            }
+
+            if ($method -eq 'POST' -and $path -eq '/api/modpack/upload') {
+                $upFile = [string](Get-ObjectProperty -Object $req -Name 'BodyFilePath' -Default '')
+                $qFileName = if ($req.QueryString.ContainsKey('fileName')) { [string]$req.QueryString['fileName'] } else { 'modpack.zip' }
+                $disableOthers = if ($req.QueryString.ContainsKey('disableOthers')) { ($req.QueryString['disableOthers'] -ine 'false' -and $req.QueryString['disableOthers'] -ne '0') } else { $true }
+                try {
+                    Assert-SupportedModPackFileName -FileName $qFileName
+                    if ([string]::IsNullOrWhiteSpace($upFile) -or -not (Test-Path -LiteralPath $upFile -PathType Leaf)) {
+                        throw 'No mod pack zip file was uploaded.'
+                    }
+                    $readZip = Read-ModPackZip -ZipPath $upFile
+                    $plan = Get-ModPackPlan -Pack $readZip.Pack -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -DisableOthers $disableOthers
+                    if ($null -eq $script:UploadedModPacks) { $script:UploadedModPacks = @{} }
+                    $packToken = [guid]::NewGuid().ToString('N')
+                    $script:UploadedModPacks[$packToken] = [pscustomobject]@{
+                        ZipPath  = $upFile
+                        FileName = $qFileName
+                        Pack     = $readZip.Pack
+                    }
+                    Write-JsonResponse -Response $res -Data ([ordered]@{
+                        ok        = $true
+                        packToken = $packToken
+                        fileName  = $qFileName
+                        pack      = $readZip.Pack
+                        plan      = $plan
+                    })
+                } catch {
+                    if (-not [string]::IsNullOrWhiteSpace($upFile) -and (Test-Path -LiteralPath $upFile)) {
+                        Remove-Item -LiteralPath $upFile -Force -ErrorAction SilentlyContinue
+                    }
+                    Write-JsonResponse -Response $res -StatusCode 400 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
+                }
                 continue
             }
 
             if ($method -eq 'POST' -and $path -eq '/api/modpack/preview') {
                 $body = Read-RequestJson -Request $req
+                $fileName = [string](Get-ObjectProperty -Object $body -Name 'fileName' -Default '')
+                try {
+                    Assert-SupportedModPackFileName -FileName $fileName
+                } catch {
+                    Write-JsonResponse -Response $res -StatusCode 400 -Data ([ordered]@{ ok = $false; error = $_.Exception.Message })
+                    continue
+                }
+                $packToken = [string](Get-ObjectProperty -Object $body -Name 'packToken' -Default '')
                 $packObj = Get-ObjectProperty -Object $body -Name 'pack'
                 $packText = [string](Get-ObjectProperty -Object $body -Name 'packText' -Default '')
+                if ($null -eq $packObj -and -not [string]::IsNullOrWhiteSpace($packToken) -and $null -ne $script:UploadedModPacks -and $script:UploadedModPacks.ContainsKey($packToken)) {
+                    $packObj = $script:UploadedModPacks[$packToken].Pack
+                }
                 if ($null -eq $packObj -and -not [string]::IsNullOrWhiteSpace($packText)) {
                     try {
                         $packObj = $packText | ConvertFrom-Json
@@ -1499,12 +1735,34 @@ try {
 
             if ($method -eq 'POST' -and $path -eq '/api/modpack/apply/stream') {
                 $body = Read-RequestJson -Request $req
+                $packToken = [string](Get-ObjectProperty -Object $body -Name 'packToken' -Default '')
+                $packName = [string](Get-ObjectProperty -Object $body -Name 'packName' -Default '')
                 $packObj = Get-ObjectProperty -Object $body -Name 'pack'
                 $packText = [string](Get-ObjectProperty -Object $body -Name 'packText' -Default '')
+                $packZipPath = ''
+                if (-not [string]::IsNullOrWhiteSpace($packToken) -and $null -ne $script:UploadedModPacks -and $script:UploadedModPacks.ContainsKey($packToken)) {
+                    $upEntry = $script:UploadedModPacks[$packToken]
+                    $packObj = $upEntry.Pack
+                    $packZipPath = [string]$upEntry.ZipPath
+                    if ([string]::IsNullOrWhiteSpace($packName)) { $packName = [string]$upEntry.FileName }
+                }
                 if ($null -eq $packObj -and -not [string]::IsNullOrWhiteSpace($packText)) {
                     try { $packObj = $packText | ConvertFrom-Json } catch { $packObj = $null }
                 }
                 $disableOthers = [bool](Get-ObjectProperty -Object $body -Name 'disableOthers' -Default $true)
+                $confirmCustomRaw = Get-ObjectProperty -Object $body -Name 'confirmCustomBuild' -Default @()
+                $confirmCustomIds = New-Object System.Collections.Generic.List[string]
+                if ($confirmCustomRaw -is [System.Collections.IEnumerable] -and -not ($confirmCustomRaw -is [string])) {
+                    foreach ($c in $confirmCustomRaw) {
+                        if (-not [string]::IsNullOrWhiteSpace([string]$c)) { $confirmCustomIds.Add([string]$c) }
+                    }
+                } elseif ($null -ne $confirmCustomRaw -and -not ($confirmCustomRaw -is [string])) {
+                    foreach ($p in $confirmCustomRaw.PSObject.Properties) {
+                        if ([bool]$p.Value) { $confirmCustomIds.Add([string]$p.Name) }
+                    }
+                }
+                $approvedBundledIds = @(Get-ObjectProperty -Object $body -Name 'approvedBundledIds' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { [string]$_ })
+
                 Write-NdjsonStreamStart -Stream $res
                 try {
                     $summary = Invoke-ModPackApply `
@@ -1513,6 +1771,10 @@ try {
                         -Config $script:GuiConfig `
                         -State $script:GuiState `
                         -DisableOthers $disableOthers `
+                        -ConfirmCustomBuildIds @($confirmCustomIds.ToArray()) `
+                        -PackZipPath $packZipPath `
+                        -ApprovedBundledIds $approvedBundledIds `
+                        -PackName $packName `
                         -ProgressCallback {
                             param($msg, $cur, $tot, $mId)
                             Write-NdjsonEvent -Stream $res -Object ([ordered]@{
