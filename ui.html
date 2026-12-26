@@ -1863,6 +1863,7 @@
 <script>
 (() => {
   const SESSION_TOKEN = '__SESSION_TOKEN__';
+  const PAGE_ID = '__PAGE_ID__';
   const INITIAL_CONFIG = __INITIAL_CONFIG__;
   const state = {
     view: 'installed',
@@ -2895,6 +2896,13 @@
       res.mods = asArray(res.mods);
       res.unmanaged = asArray(res.unmanaged);
       res.uninstalled = asArray(res.uninstalled);
+      const notices = asArray(res.notices);
+      for (const n of notices) {
+        if (n) {
+          addLog(String(n), 'warn');
+          showToast(String(n), 'warn', 7000);
+        }
+      }
       state.data = res;
       // Keep selection only for still-actionable mods
       const validIds = new Set(res.mods.filter(isActionable).map(m => m.id));
@@ -5869,10 +5877,10 @@
     }
   });
 
-  // Graceful shutdown when app window closes
+  // Graceful shutdown when app window closes (includes pageId so F5 refreshes don't stop the server)
   window.addEventListener('pagehide', () => {
     try {
-      navigator.sendBeacon(`/api/shutdown?token=${encodeURIComponent(SESSION_TOKEN)}`);
+      navigator.sendBeacon(`/api/shutdown?token=${encodeURIComponent(SESSION_TOKEN)}&pageId=${encodeURIComponent(PAGE_ID)}`);
     } catch (_) {}
   });
 

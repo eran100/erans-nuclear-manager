@@ -391,12 +391,17 @@ function Get-RuntimeHealthStorePath {
 function Load-RuntimeHealthStore {
     param([Parameter(Mandatory = $true)][string]$ToolDataDir)
     $path = Get-RuntimeHealthStorePath -ToolDataDir $ToolDataDir
-    $obj = Read-JsonFile -Path $path
+    $res = Read-JsonObjectSafe -Path $path
     $map = [ordered]@{}
+    if ($res.Status -eq 'Damaged') {
+        Move-DamagedFile -Path $path -DamagedDir (Join-Path $ToolDataDir 'local\damaged') | Out-Null
+        return $map
+    }
+    $obj = $res.Value
     # Version 2 excludes nested mod folders (e.g. Blueprinter addons\) from parent snapshots; ignore older v1 entries
     if ($null -ne $obj -and [int](Get-ObjectProperty -Object $obj -Name 'version' -Default 0) -ge 2) {
         $entries = Get-ObjectProperty -Object $obj -Name 'entries'
-        if ($null -ne $entries) {
+        if ($null -ne $entries -and ($entries -is [System.Management.Automation.PSCustomObject] -or $entries -is [System.Collections.IDictionary])) {
             foreach ($p in $entries.PSObject.Properties) {
                 $map[$p.Name] = $p.Value
             }
@@ -2775,11 +2780,16 @@ function Get-CompatCachePath {
 function Load-CompatCacheRaw {
     param([Parameter(Mandatory = $true)][string]$ToolDataDir)
     $path = Get-CompatCachePath -ToolDataDir $ToolDataDir
-    $obj = Read-JsonFile -Path $path
+    $res = Read-JsonObjectSafe -Path $path
     $map = @{}
+    if ($res.Status -eq 'Damaged') {
+        Move-DamagedFile -Path $path -DamagedDir (Join-Path $ToolDataDir 'local\damaged') | Out-Null
+        return $map
+    }
+    $obj = $res.Value
     if ($null -ne $obj) {
         $entries = Get-ObjectProperty -Object $obj -Name 'entries'
-        if ($null -ne $entries) {
+        if ($null -ne $entries -and ($entries -is [System.Management.Automation.PSCustomObject] -or $entries -is [System.Collections.IDictionary])) {
             foreach ($p in $entries.PSObject.Properties) {
                 $map[$p.Name] = $p.Value
             }

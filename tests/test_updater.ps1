@@ -2628,6 +2628,453 @@ namespace SyntheticTest {
         try { $dlPs.Dispose() } catch { }
     }
 
+    Write-Host '43. Safety Fix 5: Atomic Write-Utf8NoBom & damaged config/state/secrets recovery' -ForegroundColor Cyan
+    $sf5Dir = Join-Path $tempRoot 'SafetyFix5Recovery'
+    New-Item -ItemType Directory -Path $sf5Dir -Force | Out-Null
+    $sf5OrigCfg = $script:ConfigPath
+    $sf5OrigLocal = $script:LocalDir
+    $sf5OrigState = $script:StatePath
+    $sf5OrigSecrets = $script:SecretsPath
+    $sf5OrigLogs = $script:LogsDir
+    try {
+        $script:ConfigPath = Join-Path $sf5Dir 'config.json'
+        $script:LocalDir = Join-Path $sf5Dir 'local'
+        $script:StatePath = Join-Path $script:LocalDir 'state.json'
+        $script:SecretsPath = Join-Path $script:LocalDir 'secrets.json'
+        $script:LogsDir = Join-Path $script:LocalDir 'logs'
+        Ensure-LocalDirs
+
+        # 43a. Atomic Write-Utf8NoBom: failed save leaves old file intact and leaves no .tmp file behind
+        $sf5AtomFile = Join-Path $sf5Dir 'atomic_test.json'
+        Write-Utf8NoBom -Path $sf5AtomFile -Content '{"original":true}'
+        $sf5Lock = [System.IO.File]::Open($sf5AtomFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $sf5AtomErr = ''
+        try {
+            Write-Utf8NoBom -Path $sf5AtomFile -Content '{"new":true}'
+        } catch { $sf5AtomErr = $_.Exception.Message } finally { $sf5Lock.Dispose() }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($sf5AtomErr)) '43a: Write-Utf8NoBom throws when target is locked'
+        Assert-Equal '{"original":true}' ([System.IO.File]::ReadAllText($sf5AtomFile)) '43a: Failed atomic save leaves old file intact'
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath $sf5Dir -Filter '*.tmp' -Force).Count '43a: Failed atomic save leaves no temporary file behind'
+
+        # 43b. Good config saved -> creates local\config.last-good.json; cut-off, empty, and wrong-shape config.json restore good copy
+        $goodCfg = Get-DefaultConfig
+        $goodCfg.maxBackupsPerMod = 7
+        $goodCfg.pinnedMods = @('KeepMePin')
+        Save-Config -Config $goodCfg
+        $lastGoodPath = Join-Path $script:LocalDir 'config.last-good.json'
+        Assert-True (Test-Path -LiteralPath $lastGoodPath -PathType Leaf) '43b: Save-Config writes local\config.last-good.json'
+
+        foreach ($badCase in @(
+            @{ Name = 'cut-off'; Content = '{"maxBackupsPerMod": 7, "pinnedMods": [' },
+            @{ Name = 'empty'; Content = '   ' },
+            @{ Name = 'wrong-shape'; Content = '[1, 2, 3]' }
+        )) {
+            [System.IO.File]::WriteAllText($script:ConfigPath, $badCase.Content, (New-Object System.Text.UTF8Encoding($false)))
+            $recovered = Load-Config
+            Assert-Equal 7 $recovered.maxBackupsPerMod "43b ($($badCase.Name)): Restored maxBackupsPerMod=7 from last-good copy"
+            Assert-True (@($recovered.pinnedMods) -contains 'KeepMePin') "43b ($($badCase.Name)): Restored pinnedMods from last-good copy"
+            $notices = @(Pop-RecoveryNotices)
+            Assert-True ($notices.Count -ge 1 -and ($notices[0] -match 'last good copy was restored')) "43b ($($badCase.Name)): Emits plain-English restored notice once"
+            Assert-Equal 0 @(Pop-RecoveryNotices).Count "43b ($($badCase.Name)): Notice does not repeat after popping"
+        }
+        $damagedDir = Join-Path $script:LocalDir 'damaged'
+        Assert-True (@(Get-ChildItem -LiteralPath $damagedDir -Filter 'config.json*' -File).Count -ge 3) '43b: Damaged config files preserved in local\damaged\'
+
+        # 43c. Damaged config.json with NO good copy -> defaults used, last-good NOT created with fallback defaults
+        Remove-Item -LiteralPath $lastGoodPath -Force
+        [System.IO.File]::WriteAllText($script:ConfigPath, '{broken json', (New-Object System.Text.UTF8Encoding($false)))
+        $fallbackCfg = Load-Config
+        Assert-Equal 3 $fallbackCfg.maxBackupsPerMod '43c: Falls back to default maxBackupsPerMod=3 when no good copy exists'
+        Assert-True (-not (Test-Path -LiteralPath $lastGoodPath)) '43c: Does NOT overwrite/create config.last-good.json with fallback defaults'
+        $fbNotices = @(Pop-RecoveryNotices)
+        Assert-True ($fbNotices.Count -ge 1 -and ($fbNotices[0] -match 'no good copy')) '43c: Emits no-good-copy notice once'
+
+        # 43d. Locked config.json is NOT treated as damaged and is NOT replaced
+        Save-Config -Config $goodCfg
+        $cfgLock = [System.IO.File]::Open($script:ConfigPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $cfgLockErr = ''
+        $dmgBefore = @(Get-ChildItem -LiteralPath $damagedDir -Filter 'config.json*' -File).Count
+        try {
+            Load-Config | Out-Null
+        } catch { $cfgLockErr = $_.Exception.Message } finally { $cfgLock.Dispose() }
+        Assert-True (-not [string]::IsNullOrWhiteSpace($cfgLockErr)) '43d: Locked config.json throws read error instead of resetting'
+        Assert-Equal $dmgBefore @(Get-ChildItem -LiteralPath $damagedDir -Filter 'config.json*' -File).Count '43d: Locked config.json is NOT moved to local\damaged\'
+        Assert-True (([System.IO.File]::ReadAllText($script:ConfigPath)) -match 'KeepMePin') '43d: Locked config.json stays intact'
+
+        # 43e. Cut-off state.json -> moved to local\damaged\, empty cache returned
+        [System.IO.File]::WriteAllText($script:StatePath, '{"httpCache": {"broken', (New-Object System.Text.UTF8Encoding($false)))
+        $stRec = Load-State
+        Assert-True ($null -ne $stRec -and $stRec.httpCache.Count -eq 0) '43e: Damaged state.json recovers with empty cache'
+        Assert-True (@(Get-ChildItem -LiteralPath $damagedDir -Filter 'state.json*' -File).Count -ge 1) '43e: Damaged state.json moved to local\damaged\'
+        Pop-RecoveryNotices | Out-Null
+
+        # 43f. Cut-off made-up secrets.json -> moved to local\damaged\, returns null, NEVER leaks secret text
+        $secretSentinel = 'FAKE_SECRET_SENTINEL_998877'
+        [System.IO.File]::WriteAllText($script:SecretsPath, "{`"githubToken`":`"$secretSentinel`", broken", (New-Object System.Text.UTF8Encoding($false)))
+        $prevEnvTok = $env:GITHUB_TOKEN
+        $env:GITHUB_TOKEN = $null
+        try {
+            $tokVal = Get-GitHubToken
+            Assert-True ($null -eq $tokVal) '43f: Damaged secrets.json returns null token'
+            Assert-True (@(Get-ChildItem -LiteralPath $damagedDir -Filter 'secrets.json*' -File).Count -ge 1) '43f: Damaged secrets.json moved to local\damaged\'
+            $secNotices = (@(Pop-RecoveryNotices) -join ' ')
+            Assert-True ($secNotices -notlike "*$secretSentinel*") '43f: Secret text never appears in recovery notices'
+            $logBlob = (@(Get-ChildItem -LiteralPath $script:LogsDir -File -ErrorAction SilentlyContinue | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n")
+            Assert-True ($logBlob -notlike "*$secretSentinel*") '43f: Secret text never appears in log files'
+        } finally {
+            $env:GITHUB_TOKEN = $prevEnvTok
+        }
+    } finally {
+        $script:ConfigPath = $sf5OrigCfg
+        $script:LocalDir = $sf5OrigLocal
+        $script:StatePath = $sf5OrigState
+        $script:SecretsPath = $sf5OrigSecrets
+        $script:LogsDir = $sf5OrigLogs
+    }
+
+    Write-Host '44. Safety Fix 6: Disabled-aware NOMM handoff & rollback on failure (simple move + merge + conflict)' -ForegroundColor Cyan
+    $sf6Game = Join-Path $tempRoot 'SafetyFix6HandoffGame'
+    $sf6Plugins = Join-Path $sf6Game 'BepInEx\plugins'
+    $sf6Addons = Join-Path $sf6Plugins "$script:BlueprinterId\addons"
+    $sf6Disabled = Join-Path $sf6Game 'BepInEx\disabledPlugins'
+    New-Item -ItemType Directory -Path $sf6Plugins, $sf6Addons, $sf6Disabled -Force | Out-Null
+
+    # 44a. Disabled plugin (no upgrade) stays in disabledPlugins
+    $dPlugOld = Join-Path $sf6Disabled 'gh-dis-plug'
+    New-Item -ItemType Directory -Path $dPlugOld -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $dPlugOld 'DisPlug.dll') -Content 'dis-plug-v2'
+    $dPlugCfg = Get-DefaultConfig
+    $dPlugEntry = [pscustomobject]@{ name = 'gh-dis-plug'; repo = 'o/displug'; type = 'plugin'; installedVersion = '2.0.0' }
+    $dPlugCfg.githubMods = @($dPlugEntry)
+    $dPlugMod = [pscustomobject]@{ Id = 'gh-dis-plug'; FolderPath = $dPlugOld; Location = 'disabled'; Type = 'plugin'; Source = 'GitHub'; Version = '2.0.0'; FileName = 'DisPlug.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $dPlugEntry; RepoKey = 'o/displug' }
+    $dPlugRec = [pscustomobject]@{ Id = 'com.o.displug'; DisplayName = 'DisPlug'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '1.0.0'; fileName = 'DisPlug.dll'; downloadUrl = 'http://127.0.0.1:1/x.dll'; category = 'release' }; LatestAny = $null }
+    $dPlugRes = Invoke-NommHandoff -GitHubMod $dPlugMod -NomnomRecord $dPlugRec -GameDir $sf6Game -Config $dPlugCfg -SkipProcessCheck
+    Assert-True (Test-Path -LiteralPath (Join-Path $sf6Disabled 'com.o.displug\meta.json') -PathType Leaf) '44a: Disabled plugin (no upgrade) stays in disabledPlugins\com.o.displug'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf6Plugins 'com.o.displug'))) '44a: Nothing appears in enabled plugins folder'
+    Assert-True ([bool](Get-ObjectProperty -Object $dPlugRes -Name 'KeptDisabled' -Default $false)) '44a: Result marks KeptDisabled=true'
+
+    # 44b. Disabled addon (with upgrade) stays in disabledPlugins
+    $dAddonOld = Join-Path $sf6Disabled 'gh-dis-addon'
+    New-Item -ItemType Directory -Path $dAddonOld -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $dAddonOld 'Jet.nobp') -Content 'old-nobp'
+    $dAddonNewFile = Join-Path $tempRoot 'sf6_jet_v2.nobp'
+    Write-Utf8NoBom -Path $dAddonNewFile -Content 'new-nobp-v2'
+    $dAddonCfg = Get-DefaultConfig
+    $dAddonEntry = [pscustomobject]@{ name = 'gh-dis-addon'; repo = 'o/disaddon'; type = 'addon'; installedVersion = '1.0.0' }
+    $dAddonCfg.githubMods = @($dAddonEntry)
+    $dAddonMod = [pscustomobject]@{ Id = 'gh-dis-addon'; FolderPath = $dAddonOld; Location = 'disabled'; Type = 'addon'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'Jet.nobp'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $dAddonEntry; RepoKey = 'o/disaddon' }
+    $dAddonRec = [pscustomobject]@{ Id = 'com.o.disaddon'; DisplayName = 'DisAddon'; Type = 'addon'; Extends = [pscustomobject]@{ id = $script:BlueprinterId }; LatestStable = [pscustomobject]@{ version = '2.0.0'; fileName = 'Jet.nobp'; downloadUrl = 'http://127.0.0.1:1/Jet.nobp'; category = 'release' }; LatestAny = $null }
+    $dAddonRes = Invoke-NommHandoff -GitHubMod $dAddonMod -NomnomRecord $dAddonRec -GameDir $sf6Game -Config $dAddonCfg -DownloadOverridePath $dAddonNewFile -SkipProcessCheck
+    Assert-True (Test-Path -LiteralPath (Join-Path $sf6Disabled 'com.o.disaddon\meta.json') -PathType Leaf) '44b: Disabled addon (with upgrade) stays in disabledPlugins\com.o.disaddon'
+    Assert-Equal 'new-nobp-v2' ([System.IO.File]::ReadAllText((Join-Path $sf6Disabled 'com.o.disaddon\Jet.nobp'))) '44b: Disabled addon upgraded in place inside disabledPlugins'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf6Addons 'com.o.disaddon'))) '44b: Nothing appears in enabled addons folder'
+    Assert-True ([bool](Get-ObjectProperty -Object $dAddonRes -Name 'KeptDisabled' -Default $false)) '44b: Addon result marks KeptDisabled=true'
+
+    # 44c. Download fails -> folder, maps, .cfg, and githubMods untouched
+    $dlFailOld = Join-Path $sf6Plugins 'gh-dlfail'
+    New-Item -ItemType Directory -Path (Join-Path $dlFailOld 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $dlFailOld 'DlFail.dll') -Content 'orig-dll'
+    Write-Utf8NoBom -Path (Join-Path $dlFailOld 'user.cfg') -Content 'cfg=keep'
+    Write-Utf8NoBom -Path (Join-Path $dlFailOld 'maps\m.nomapz') -Content 'map=keep'
+    $dlFailCfg = Get-DefaultConfig
+    $dlFailEntry = [pscustomobject]@{ name = 'gh-dlfail'; repo = 'o/dlfail'; type = 'plugin'; installedVersion = '1.0.0' }
+    $dlFailCfg.githubMods = @($dlFailEntry)
+    $dlFailMod = [pscustomobject]@{ Id = 'gh-dlfail'; FolderPath = $dlFailOld; Location = 'enabled-plugin'; Type = 'plugin'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'DlFail.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $dlFailEntry; RepoKey = 'o/dlfail' }
+    $dlFailRec = [pscustomobject]@{ Id = 'com.o.dlfail'; DisplayName = 'DlFail'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '2.0.0'; fileName = 'DlFail.dll'; downloadUrl = 'http://127.0.0.1:1/unreachable.dll'; category = 'release' }; LatestAny = $null }
+    $dlFailErr = ''
+    try { Invoke-NommHandoff -GitHubMod $dlFailMod -NomnomRecord $dlFailRec -GameDir $sf6Game -Config $dlFailCfg -SkipProcessCheck | Out-Null } catch { $dlFailErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($dlFailErr)) '44c: Failed download throws'
+    Assert-True (Test-Path -LiteralPath (Join-Path $dlFailOld 'DlFail.dll') -PathType Leaf) '44c: Original GitHub folder still intact after failed download'
+    Assert-Equal 'cfg=keep' ([System.IO.File]::ReadAllText((Join-Path $dlFailOld 'user.cfg'))) '44c: .cfg intact after failed download'
+    Assert-Equal 'map=keep' ([System.IO.File]::ReadAllText((Join-Path $dlFailOld 'maps\m.nomapz'))) '44c: map intact after failed download'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf6Plugins 'com.o.dlfail'))) '44c: Official target folder was not created'
+    Assert-Equal 1 @($dlFailCfg.githubMods).Count '44c: githubMods entry unchanged after failed download'
+
+    # 44d. Simple move fails during install (corrupt zip) -> folder, maps, .cfg, and githubMods put back exactly as before
+    $corruptZip = Join-Path $tempRoot 'sf6_corrupt.zip'
+    Write-Utf8NoBom -Path $corruptZip -Content 'not-a-valid-zip-file'
+    $smOld = Join-Path $sf6Plugins 'gh-simplefail'
+    New-Item -ItemType Directory -Path (Join-Path $smOld 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $smOld 'Simple.dll') -Content 'simple-orig'
+    Write-Utf8NoBom -Path (Join-Path $smOld 'simple.cfg') -Content 'simple=cfg'
+    Write-Utf8NoBom -Path (Join-Path $smOld 'maps\s.nomapz') -Content 'simple=map'
+    $smCfg = Get-DefaultConfig
+    $smEntry = [pscustomobject]@{ name = 'gh-simplefail'; repo = 'o/simplefail'; type = 'plugin'; installedVersion = '1.0.0' }
+    $smCfg.githubMods = @($smEntry)
+    $smMod = [pscustomobject]@{ Id = 'gh-simplefail'; FolderPath = $smOld; Location = 'enabled-plugin'; Type = 'plugin'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'Simple.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $smEntry; RepoKey = 'o/simplefail' }
+    $smRec = [pscustomobject]@{ Id = 'com.o.simplefail'; DisplayName = 'SimpleFail'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '2.0.0'; fileName = 'Simple.zip'; downloadUrl = 'http://127.0.0.1:1/Simple.zip'; category = 'release' }; LatestAny = $null }
+    $smErr = ''
+    try { Invoke-NommHandoff -GitHubMod $smMod -NomnomRecord $smRec -GameDir $sf6Game -Config $smCfg -DownloadOverridePath $corruptZip -SkipProcessCheck | Out-Null } catch { $smErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($smErr)) '44d: Simple move install failure throws'
+    Assert-Equal 'simple-orig' ([System.IO.File]::ReadAllText((Join-Path $smOld 'Simple.dll'))) '44d: Simple move failure restores original DLL in original folder'
+    Assert-Equal 'simple=cfg' ([System.IO.File]::ReadAllText((Join-Path $smOld 'simple.cfg'))) '44d: Simple move failure preserves .cfg'
+    Assert-Equal 'simple=map' ([System.IO.File]::ReadAllText((Join-Path $smOld 'maps\s.nomapz'))) '44d: Simple move failure preserves map'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf6Plugins 'com.o.simplefail'))) '44d: Target folder removed on simple move rollback'
+    Assert-Equal 1 @($smCfg.githubMods).Count '44d: githubMods unchanged on simple move failure'
+
+    # 44e. Merge fails during install (corrupt zip) -> BOTH folders (including maps and .cfg) and githubMods unchanged
+    $mgOld = Join-Path $sf6Plugins 'gh-mergefail'
+    $mgTarget = Join-Path $sf6Plugins 'com.o.mergefail'
+    New-Item -ItemType Directory -Path (Join-Path $mgOld 'maps'), (Join-Path $mgTarget 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $mgOld 'GhMerge.dll') -Content 'gh-merge-dll'
+    Write-Utf8NoBom -Path (Join-Path $mgOld 'gh.cfg') -Content 'gh-cfg'
+    Write-Utf8NoBom -Path (Join-Path $mgOld 'maps\gh.nomapz') -Content 'gh-map'
+    Write-Utf8NoBom -Path (Join-Path $mgTarget 'OffMerge.dll') -Content 'off-merge-dll'
+    Write-Utf8NoBom -Path (Join-Path $mgTarget 'off.cfg') -Content 'off-cfg'
+    Write-Utf8NoBom -Path (Join-Path $mgTarget 'maps\off.nomapz') -Content 'off-map'
+    $mgCfg = Get-DefaultConfig
+    $mgEntry = [pscustomobject]@{ name = 'gh-mergefail'; repo = 'o/mergefail'; type = 'plugin'; installedVersion = '1.0.0' }
+    $mgCfg.githubMods = @($mgEntry)
+    $mgMod = [pscustomobject]@{ Id = 'gh-mergefail'; FolderPath = $mgOld; Location = 'enabled-plugin'; Type = 'plugin'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'GhMerge.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $mgEntry; RepoKey = 'o/mergefail' }
+    $mgRec = [pscustomobject]@{ Id = 'com.o.mergefail'; DisplayName = 'MergeFail'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '2.0.0'; fileName = 'Merge.zip'; downloadUrl = 'http://127.0.0.1:1/Merge.zip'; category = 'release' }; LatestAny = $null }
+    $mgErr = ''
+    try { Invoke-NommHandoff -GitHubMod $mgMod -NomnomRecord $mgRec -GameDir $sf6Game -Config $mgCfg -DownloadOverridePath $corruptZip -SkipProcessCheck | Out-Null } catch { $mgErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($mgErr)) '44e: Merge install failure throws'
+    Assert-Equal 'gh-merge-dll' ([System.IO.File]::ReadAllText((Join-Path $mgOld 'GhMerge.dll'))) '44e: Old GitHub folder DLL untouched after failed merge'
+    Assert-Equal 'gh-cfg' ([System.IO.File]::ReadAllText((Join-Path $mgOld 'gh.cfg'))) '44e: Old GitHub folder .cfg untouched after failed merge'
+    Assert-Equal 'gh-map' ([System.IO.File]::ReadAllText((Join-Path $mgOld 'maps\gh.nomapz'))) '44e: Old GitHub folder map untouched after failed merge'
+    Assert-Equal 'off-merge-dll' ([System.IO.File]::ReadAllText((Join-Path $mgTarget 'OffMerge.dll'))) '44e: Existing official folder DLL restored after failed merge'
+    Assert-Equal 'off-cfg' ([System.IO.File]::ReadAllText((Join-Path $mgTarget 'off.cfg'))) '44e: Existing official folder .cfg preserved after failed merge'
+    Assert-Equal 'off-map' ([System.IO.File]::ReadAllText((Join-Path $mgTarget 'maps\off.nomapz'))) '44e: Existing official folder map preserved after failed merge'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $mgTarget 'gh.cfg'))) '44e: Merged-in gh.cfg removed from official folder on rollback'
+    Assert-Equal 1 @($mgCfg.githubMods).Count '44e: githubMods unchanged after failed merge'
+
+    # 44f. Same mod in both states (disabled GitHub mod + enabled official mod) -> stopped with nothing changed
+    $cfOld = Join-Path $sf6Disabled 'gh-conflict'
+    $cfOther = Join-Path $sf6Plugins 'com.o.conflict'
+    New-Item -ItemType Directory -Path $cfOld, $cfOther -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $cfOld 'Conflict.dll') -Content 'disabled-copy'
+    Write-Utf8NoBom -Path (Join-Path $cfOther 'Conflict.dll') -Content 'enabled-copy'
+    $cfCfg = Get-DefaultConfig
+    $cfEntry = [pscustomobject]@{ name = 'gh-conflict'; repo = 'o/conflict'; type = 'plugin'; installedVersion = '1.0.0' }
+    $cfCfg.githubMods = @($cfEntry)
+    $cfMod = [pscustomobject]@{ Id = 'gh-conflict'; FolderPath = $cfOld; Location = 'disabled'; Type = 'plugin'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'Conflict.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $cfEntry; RepoKey = 'o/conflict' }
+    $cfRec = [pscustomobject]@{ Id = 'com.o.conflict'; DisplayName = 'Conflict'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '1.0.0'; fileName = 'Conflict.dll'; downloadUrl = 'http://127.0.0.1:1/c.dll'; category = 'release' }; LatestAny = $null }
+    $cfErr = ''
+    try { Invoke-NommHandoff -GitHubMod $cfMod -NomnomRecord $cfRec -GameDir $sf6Game -Config $cfCfg -SkipProcessCheck | Out-Null } catch { $cfErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($cfErr)) '44f: Same mod in both states is blocked'
+    Assert-True (Test-Path -LiteralPath (Join-Path $cfOld 'Conflict.dll') -PathType Leaf) '44f: Disabled GitHub copy untouched'
+    Assert-True (Test-Path -LiteralPath (Join-Path $cfOther 'Conflict.dll') -PathType Leaf) '44f: Enabled official copy untouched'
+    Assert-Equal 1 @($cfCfg.githubMods).Count '44f: githubMods unchanged on state conflict'
+
+    Write-Host '45. Safety Fix 7: Disabled-copy guard blocks duplicate install before download (and mod pack still enables)' -ForegroundColor Cyan
+    $sf7Game = Join-Path $tempRoot 'SafetyFix7DisabledGuardGame'
+    $sf7Plugins = Join-Path $sf7Game 'BepInEx\plugins'
+    $sf7Addons = Join-Path $sf7Plugins "$script:BlueprinterId\addons"
+    $sf7Disabled = Join-Path $sf7Game 'BepInEx\disabledPlugins'
+    New-Item -ItemType Directory -Path $sf7Plugins, $sf7Addons, $sf7Disabled -Force | Out-Null
+
+    # Seed 3 disabled mods: (a) by folder name, (b) by meta.json id, (c) by tracked GitHub repo
+    $disByName = Join-Path $sf7Disabled 'DisByFolderMod'
+    $disByMeta = Join-Path $sf7Disabled 'SomeCustomFolderName'
+    $disByRepo = Join-Path $sf7Disabled 'MyCustomGhDir'
+    New-Item -ItemType Directory -Path $disByName, $disByMeta, $disByRepo -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $disByName 'DisByFolderMod.dll') -Content 'dis-a'
+    Write-Utf8NoBom -Path (Join-Path $disByMeta 'DisByMeta.dll') -Content 'dis-b'
+    Write-Utf8NoBom -Path (Join-Path $disByMeta 'meta.json') -Content '{"id":"com.test.disbymeta","artifact":{"version":"1.0.0","type":"plugin"}}'
+    Write-Utf8NoBom -Path (Join-Path $disByRepo 'RepoMod.dll') -Content 'dis-c'
+
+    $sf7CfgOff = Get-DefaultConfig
+    $sf7CfgOff.includeDisabledPlugins = $false
+    $sf7CfgOff.githubMods = @([pscustomobject]@{ name = 'MyCustomGhDir'; repo = 'author/repomod'; type = 'plugin'; installedVersion = '1.0.0' })
+    $sf7CfgOn = Get-DefaultConfig
+    $sf7CfgOn.includeDisabledPlugins = $true
+    $sf7CfgOn.githubMods = @([pscustomobject]@{ name = 'MyCustomGhDir'; repo = 'author/repomod'; type = 'plugin'; installedVersion = '1.0.0' })
+
+    # Spin up a tiny loopback counter server to prove ZERO downloads occur when blocked
+    $sf7Hits = [System.Collections.Concurrent.ConcurrentBag[string]]::new()
+    $sf7Listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $sf7Listener.Start()
+    $sf7Port = ([System.Net.IPEndPoint]$sf7Listener.LocalEndpoint).Port
+    $sf7Url = "http://127.0.0.1:$sf7Port/mod.dll"
+    $sf7Ps = [powershell]::Create()
+    $sf7Ps.AddScript({
+        param($listener, $hits)
+        while ($true) {
+            try { $c = $listener.AcceptTcpClient() } catch { break }
+            try {
+                $hits.Add('hit')
+                $s = $c.GetStream()
+                $b = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: 4`r`nConnection: close`r`n`r`nDATA")
+                $s.Write($b, 0, $b.Length); $s.Flush()
+            } catch { } finally { try { $c.Close() } catch { } }
+        }
+    }).AddArgument($sf7Listener).AddArgument($sf7Hits) | Out-Null
+    $sf7Async = $sf7Ps.BeginInvoke()
+
+    try {
+        foreach ($cfgCase in @(
+            @{ Label = 'IncludeDisabled=false'; Cfg = $sf7CfgOff },
+            @{ Label = 'IncludeDisabled=true';  Cfg = $sf7CfgOn }
+        )) {
+            # 45a. Match by folder name
+            $recName = [pscustomobject]@{ Id = 'DisByFolderMod'; DisplayName = 'DisByFolderMod'; Type = 'plugin'; Extends = $null; RepoKey = ''; LatestStable = [pscustomobject]@{ fileName = 'DisByFolderMod.dll'; version = '2.0.0'; category = 'release'; type = 'plugin'; downloadUrl = $sf7Url }; LatestAny = $null }
+            $errA = ''
+            try { Install-NomnomMod -NomnomRecord $recName -GameDir $sf7Game -Config $cfgCase.Cfg -SkipProcessCheck | Out-Null } catch { $errA = $_.Exception.Message }
+            Assert-True ($errA -match 'already installed but disabled\. Enable it, then update it\.') "45a ($($cfgCase.Label)): Folder-name match blocked with exact message"
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf7Plugins 'DisByFolderMod'))) "45a ($($cfgCase.Label)): No second copy created in plugins"
+
+            # 45b. Match by meta.json id
+            $recMeta = [pscustomobject]@{ Id = 'com.test.disbymeta'; DisplayName = 'DisByMeta'; Type = 'plugin'; Extends = $null; RepoKey = ''; LatestStable = [pscustomobject]@{ fileName = 'DisByMeta.dll'; version = '2.0.0'; category = 'release'; type = 'plugin'; downloadUrl = $sf7Url }; LatestAny = $null }
+            $errB = ''
+            try { Install-NomnomMod -NomnomRecord $recMeta -GameDir $sf7Game -Config $cfgCase.Cfg -SkipProcessCheck | Out-Null } catch { $errB = $_.Exception.Message }
+            Assert-True ($errB -match 'already installed but disabled\. Enable it, then update it\.') "45b ($($cfgCase.Label)): meta.json id match blocked with exact message"
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf7Plugins 'com.test.disbymeta'))) "45b ($($cfgCase.Label)): No second copy created in plugins"
+
+            # 45c. Match by tracked GitHub repo (even when modId differs from folder name)
+            $recRepo = [pscustomobject]@{ Id = 'com.author.repomod'; DisplayName = 'RepoMod'; Type = 'plugin'; Extends = $null; RepoKey = 'author/repomod'; LatestStable = [pscustomobject]@{ fileName = 'RepoMod.dll'; version = '2.0.0'; category = 'release'; type = 'plugin'; downloadUrl = $sf7Url }; LatestAny = $null }
+            $errC = ''
+            try { Install-NomnomMod -NomnomRecord $recRepo -GameDir $sf7Game -Config $cfgCase.Cfg -SkipProcessCheck | Out-Null } catch { $errC = $_.Exception.Message }
+            Assert-True ($errC -match 'already installed but disabled\. Enable it, then update it\.') "45c ($($cfgCase.Label)): GitHub repo match blocked with exact message"
+            Assert-True (-not (Test-Path -LiteralPath (Join-Path $sf7Plugins 'com.author.repomod'))) "45c ($($cfgCase.Label)): No second copy created in plugins"
+        }
+        Assert-Equal 0 $sf7Hits.Count '45: Zero download requests made when disabled copy exists'
+    } finally {
+        try { $sf7Listener.Stop() } catch { }
+        try { $sf7Ps.EndInvoke($sf7Async) | Out-Null } catch { }
+        try { $sf7Ps.Dispose() } catch { }
+    }
+
+    # 45d. Mod pack import still enables a disabled mod (behavior preserved)
+    $mpDisModDir = Join-Path $sf7Disabled 'PackEnableMod'
+    New-Item -ItemType Directory -Path $mpDisModDir -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $mpDisModDir 'PackEnableMod.dll') -Content 'v1-bytes'
+    Write-Utf8NoBom -Path (Join-Path $mpDisModDir 'meta.json') -Content '{"id":"PackEnableMod","artifact":{"fileName":"PackEnableMod.dll","version":"1.0.0","category":"release","type":"plugin"}}'
+    $mpDisPack = [pscustomobject]@{
+        schemaVersion = 1
+        mods = @([pscustomobject]@{ id = 'PackEnableMod'; displayName = 'PackEnableMod'; source = 'NOMM'; type = 'plugin'; version = '1.0.0'; fileName = 'PackEnableMod.dll'; downloadUrl = 'https://github.com/o/r/releases/download/v1.0.0/PackEnableMod.dll' })
+        unmanagedMods = @()
+    }
+    $mpDisRes = Invoke-ModPackApply -Pack $mpDisPack -GameDir $sf7Game -Config (Get-DefaultConfig) -DisableOthers $false -SkipProcessCheck
+    Assert-Equal 0 $mpDisRes.errors.Count '45d: Mod pack import succeeds for disabled mod'
+    Assert-True (Test-Path -LiteralPath (Join-Path $sf7Plugins 'PackEnableMod\PackEnableMod.dll') -PathType Leaf) '45d: Mod pack import still enables the disabled mod'
+    Assert-True (-not (Test-Path -LiteralPath $mpDisModDir)) '45d: Disabled copy moved to enabled plugins by mod pack import'
+
+    Write-Host '46. Follow-up 1: Multi-mod repo disabled mod does not block sibling mod; single-mod repo still blocks' -ForegroundColor Cyan
+    $fu1Game = Join-Path $tempRoot 'FollowUp1MultiRepoGame'
+    $fu1Plugins = Join-Path $fu1Game 'BepInEx\plugins'
+    $fu1Disabled = Join-Path $fu1Game 'BepInEx\disabledPlugins'
+    New-Item -ItemType Directory -Path $fu1Plugins, $fu1Disabled -Force | Out-Null
+
+    # Multi-mod repo: jptecr2314/fs-20-vortex-family hosts 2 catalog mods
+    $fu1VortexDis = Join-Path $fu1Disabled 'fs20vortexfamily'
+    New-Item -ItemType Directory -Path $fu1VortexDis -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $fu1VortexDis 'Vortex.dll') -Content 'vortex-dis'
+    Write-Utf8NoBom -Path (Join-Path $fu1VortexDis 'meta.json') -Content '{"id":"fs20vortexfamily","artifact":{"fileName":"Vortex.dll","version":"1.0.0","category":"release","type":"plugin","downloadUrl":"https://github.com/jptecr2314/fs-20-vortex-family/releases/download/v1.0.0/Vortex.dll"}}'
+
+    # Single-mod repo: singleowner/singlerepo hosts 1 catalog mod, disabled copy has different id/folder
+    $fu1SingleDis = Join-Path $fu1Disabled 'OldSingleFolder'
+    New-Item -ItemType Directory -Path $fu1SingleDis -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $fu1SingleDis 'Single.dll') -Content 'single-dis'
+    Write-Utf8NoBom -Path (Join-Path $fu1SingleDis 'meta.json') -Content '{"id":"OldSingleId","artifact":{"fileName":"Single.dll","version":"1.0.0","category":"release","type":"plugin","downloadUrl":"https://github.com/singleowner/singlerepo/releases/download/v1.0.0/Single.dll"}}'
+
+    $fu1Manifest = @(
+        [pscustomobject]@{
+            id = 'fs20vortexfamily'; displayName = 'FS-20 Vortex Family'; githubOwner = 'jptecr2314'; githubRepoName = 'fs-20-vortex-family'
+            artifacts = @([pscustomobject]@{ fileName = 'Vortex.dll'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://github.com/jptecr2314/fs-20-vortex-family/releases/download/v1.0.0/Vortex.dll' })
+        },
+        [pscustomobject]@{
+            id = 'br.japensou.nuclearoption.vortexctol'; displayName = 'Vortex CTOL'; githubOwner = 'jptecr2314'; githubRepoName = 'fs-20-vortex-family'
+            artifacts = @([pscustomobject]@{ fileName = 'VortexCtol.dll'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://github.com/jptecr2314/fs-20-vortex-family/releases/download/v1.0.0/VortexCtol.dll' })
+        },
+        [pscustomobject]@{
+            id = 'com.single.mod'; displayName = 'Single Mod'; githubOwner = 'singleowner'; githubRepoName = 'singlerepo'
+            artifacts = @([pscustomobject]@{ fileName = 'Single.dll'; version = '1.0.0'; category = 'release'; type = 'plugin'; downloadUrl = 'https://github.com/singleowner/singlerepo/releases/download/v1.0.0/Single.dll' })
+        }
+    )
+    $fu1Idx = Build-NomnomIndex -ManifestArray $fu1Manifest
+    $fu1SiblingFile = Join-Path $tempRoot 'fu1_vortexctol.dll'
+    Write-Utf8NoBom -Path $fu1SiblingFile -Content 'vortex-ctol-bytes'
+
+    # 46a. Sibling mod in multi-mod repo installs cleanly even though fs20vortexfamily is disabled
+    $fu1SibRec = $fu1Idx.ById['br.japensou.nuclearoption.vortexctol']
+    $fu1SibErr = ''
+    try {
+        Install-NomnomMod -NomnomRecord $fu1SibRec -GameDir $fu1Game -DownloadOverridePath $fu1SiblingFile -NomnomIndex $fu1Idx -SkipProcessCheck | Out-Null
+    } catch { $fu1SibErr = $_.Exception.Message }
+    Assert-Equal '' $fu1SibErr '46a: Sibling mod from same multi-mod repo installs without being blocked'
+    Assert-True (Test-Path -LiteralPath (Join-Path $fu1Plugins 'br.japensou.nuclearoption.vortexctol\VortexCtol.dll') -PathType Leaf) '46a: Sibling mod DLL installed cleanly'
+
+    # 46b. The disabled mod itself (fs20vortexfamily) is STILL refused and message names fs20vortexfamily
+    $fu1DisRec = $fu1Idx.ById['fs20vortexfamily']
+    $fu1DisErr = ''
+    try {
+        Install-NomnomMod -NomnomRecord $fu1DisRec -GameDir $fu1Game -DownloadOverridePath $fu1SiblingFile -NomnomIndex $fu1Idx -SkipProcessCheck | Out-Null
+    } catch { $fu1DisErr = $_.Exception.Message }
+    Assert-True ($fu1DisErr -match 'fs20vortexfamily is already installed but disabled\. Enable it, then update it\.') '46b: Disabled mod itself is refused and message uses its own name'
+
+    # 46c. Single-mod repo STILL refuses when only meta.json repo matches, and message uses disabled mod's own name (OldSingleId)
+    $fu1SingleRec = $fu1Idx.ById['com.single.mod']
+    $fu1SingleErr = ''
+    try {
+        Install-NomnomMod -NomnomRecord $fu1SingleRec -GameDir $fu1Game -DownloadOverridePath $fu1SiblingFile -NomnomIndex $fu1Idx -SkipProcessCheck | Out-Null
+    } catch { $fu1SingleErr = $_.Exception.Message }
+    Assert-True ($fu1SingleErr -match 'OldSingleId is already installed but disabled\. Enable it, then update it\.') '46c: Single-mod repo still refuses on metaRepo match and names disabled mod OldSingleId'
+
+    Write-Host '47. Follow-up 2: NOMM handoff merge copies file-by-file without nesting maps\maps and preserves conflicting maps' -ForegroundColor Cyan
+    $fu2Game = Join-Path $tempRoot 'FollowUp2MergeGame'
+    $fu2Plugins = Join-Path $fu2Game 'BepInEx\plugins'
+    New-Item -ItemType Directory -Path $fu2Plugins -Force | Out-Null
+
+    # 47a. Successful merge with different maps + conflicting maps (in maps\ and root *.nomapz)
+    $fu2Gh = Join-Path $fu2Plugins 'gh-mapmerge'
+    $fu2Off = Join-Path $fu2Plugins 'com.o.mapmerge'
+    New-Item -ItemType Directory -Path (Join-Path $fu2Gh 'maps'), (Join-Path $fu2Off 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $fu2Gh 'MapMerge.dll') -Content 'gh-dll-v2'
+    Write-Utf8NoBom -Path (Join-Path $fu2Gh 'maps\gh_only.nomapz') -Content 'gh-only-map'
+    Write-Utf8NoBom -Path (Join-Path $fu2Gh 'maps\shared.nomapz') -Content 'github-shared-bytes'
+    Write-Utf8NoBom -Path (Join-Path $fu2Gh 'root.nomapz') -Content 'github-root-bytes'
+    Write-Utf8NoBom -Path (Join-Path $fu2Off 'MapMerge.dll') -Content 'off-dll-v1'
+    Write-Utf8NoBom -Path (Join-Path $fu2Off 'maps\off_only.nomapz') -Content 'off-only-map'
+    Write-Utf8NoBom -Path (Join-Path $fu2Off 'maps\shared.nomapz') -Content 'official-shared-bytes'
+    Write-Utf8NoBom -Path (Join-Path $fu2Off 'root.nomapz') -Content 'official-root-bytes'
+
+    $fu2Cfg = Get-DefaultConfig
+    $fu2Entry = [pscustomobject]@{ name = 'gh-mapmerge'; repo = 'o/mapmerge'; type = 'plugin'; installedVersion = '2.0.0' }
+    $fu2Cfg.githubMods = @($fu2Entry)
+    $fu2Mod = [pscustomobject]@{ Id = 'gh-mapmerge'; FolderPath = $fu2Gh; Location = 'enabled-plugin'; Type = 'plugin'; Source = 'GitHub'; Version = '2.0.0'; FileName = 'MapMerge.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $fu2Entry; RepoKey = 'o/mapmerge' }
+    $fu2Rec = [pscustomobject]@{ Id = 'com.o.mapmerge'; DisplayName = 'MapMerge'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '1.0.0'; fileName = 'MapMerge.dll'; downloadUrl = 'http://127.0.0.1:1/MapMerge.dll'; category = 'release' }; LatestAny = $null }
+
+    Invoke-NommHandoff -GitHubMod $fu2Mod -NomnomRecord $fu2Rec -GameDir $fu2Game -Config $fu2Cfg -SkipProcessCheck | Out-Null
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $fu2Off 'maps\maps'))) '47a: No nested maps\maps subfolder created'
+    Assert-Equal 'off-only-map' ([System.IO.File]::ReadAllText((Join-Path $fu2Off 'maps\off_only.nomapz'))) '47a: Official unique map preserved'
+    Assert-Equal 'gh-only-map' ([System.IO.File]::ReadAllText((Join-Path $fu2Off 'maps\gh_only.nomapz'))) '47a: GitHub unique map merged into maps\'
+    Assert-Equal 'official-shared-bytes' ([System.IO.File]::ReadAllText((Join-Path $fu2Off 'maps\shared.nomapz'))) '47a: Official shared.nomapz kept untouched'
+    $fu2ExtraShared = @(Get-ChildItem -LiteralPath (Join-Path $fu2Off 'maps') -File | Where-Object { $_.Name -ne 'off_only.nomapz' -and $_.Name -ne 'gh_only.nomapz' -and $_.Name -ne 'shared.nomapz' })
+    Assert-Equal 1 $fu2ExtraShared.Count '47a: Conflicting GitHub map saved beside official map under a new name'
+    Assert-Equal 'github-shared-bytes' ([System.IO.File]::ReadAllText($fu2ExtraShared[0].FullName)) '47a: Renamed conflicting map preserves GitHub map bytes'
+    Assert-Equal 'official-root-bytes' ([System.IO.File]::ReadAllText((Join-Path $fu2Off 'root.nomapz'))) '47a: Official root.nomapz kept untouched'
+    $fu2ExtraRoot = @(Get-ChildItem -LiteralPath $fu2Off -File -Filter '*.nomapz' | Where-Object { $_.Name -ne 'root.nomapz' })
+    Assert-Equal 1 $fu2ExtraRoot.Count '47a: Conflicting root *.nomapz saved beside official copy under a new name'
+    Assert-Equal 'github-root-bytes' ([System.IO.File]::ReadAllText($fu2ExtraRoot[0].FullName)) '47a: Renamed root *.nomapz preserves GitHub bytes'
+
+    # 47b. Failed merge with conflicting maps restores BOTH folders cleanly (no leftover renamed maps, no maps\maps)
+    $fu2CorruptZip = Join-Path $tempRoot 'fu2_corrupt.zip'
+    Write-Utf8NoBom -Path $fu2CorruptZip -Content 'corrupt-zip'
+    $fu2FailGh = Join-Path $fu2Plugins 'gh-mapfail'
+    $fu2FailOff = Join-Path $fu2Plugins 'com.o.mapfail'
+    New-Item -ItemType Directory -Path (Join-Path $fu2FailGh 'maps'), (Join-Path $fu2FailOff 'maps') -Force | Out-Null
+    Write-Utf8NoBom -Path (Join-Path $fu2FailGh 'MapFail.dll') -Content 'gh-fail-dll'
+    Write-Utf8NoBom -Path (Join-Path $fu2FailGh 'maps\gh_only.nomapz') -Content 'gh-only'
+    Write-Utf8NoBom -Path (Join-Path $fu2FailGh 'maps\shared.nomapz') -Content 'gh-shared'
+    Write-Utf8NoBom -Path (Join-Path $fu2FailOff 'MapFail.dll') -Content 'off-fail-dll'
+    Write-Utf8NoBom -Path (Join-Path $fu2FailOff 'maps\shared.nomapz') -Content 'off-shared'
+
+    $fu2FailCfg = Get-DefaultConfig
+    $fu2FailEntry = [pscustomobject]@{ name = 'gh-mapfail'; repo = 'o/mapfail'; type = 'plugin'; installedVersion = '1.0.0' }
+    $fu2FailCfg.githubMods = @($fu2FailEntry)
+    $fu2FailMod = [pscustomobject]@{ Id = 'gh-mapfail'; FolderPath = $fu2FailGh; Location = 'enabled-plugin'; Type = 'plugin'; Source = 'GitHub'; Version = '1.0.0'; FileName = 'MapFail.dll'; DownloadUrl = ''; Category = 'release'; IncludePrereleases = $false; ConfigEntry = $fu2FailEntry; RepoKey = 'o/mapfail' }
+    $fu2FailRec = [pscustomobject]@{ Id = 'com.o.mapfail'; DisplayName = 'MapFail'; Type = 'plugin'; Extends = $null; LatestStable = [pscustomobject]@{ version = '2.0.0'; fileName = 'MapFail.zip'; downloadUrl = 'http://127.0.0.1:1/MapFail.zip'; category = 'release' }; LatestAny = $null }
+
+    $fu2FailErr = ''
+    try { Invoke-NommHandoff -GitHubMod $fu2FailMod -NomnomRecord $fu2FailRec -GameDir $fu2Game -Config $fu2FailCfg -DownloadOverridePath $fu2CorruptZip -SkipProcessCheck | Out-Null } catch { $fu2FailErr = $_.Exception.Message }
+    Assert-True (-not [string]::IsNullOrWhiteSpace($fu2FailErr)) '47b: Failed merge throws'
+    Assert-Equal 'off-shared' ([System.IO.File]::ReadAllText((Join-Path $fu2FailOff 'maps\shared.nomapz'))) '47b: Official maps\shared.nomapz intact after failed merge'
+    Assert-Equal 1 @(Get-ChildItem -LiteralPath (Join-Path $fu2FailOff 'maps') -File).Count '47b: No extra/renamed maps left in official maps\ after failed merge'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $fu2FailOff 'maps\maps'))) '47b: No maps\maps after failed merge'
+    Assert-Equal 'gh-shared' ([System.IO.File]::ReadAllText((Join-Path $fu2FailGh 'maps\shared.nomapz'))) '47b: GitHub maps\shared.nomapz intact after failed merge'
+    Assert-Equal 'gh-only' ([System.IO.File]::ReadAllText((Join-Path $fu2FailGh 'maps\gh_only.nomapz'))) '47b: GitHub maps\gh_only.nomapz intact after failed merge'
+
     Write-Host ''
     Write-Host ("=== Test Summary: {0} passed, {1} failed ===" -f $passed, $failed) -ForegroundColor $(if ($failed -eq 0) { 'Green' } else { 'Red' })
     if ($failed -gt 0) { exit 1 }

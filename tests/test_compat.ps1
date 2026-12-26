@@ -870,6 +870,20 @@ BepInEx.Bootstrap.Chainloader:Start()
         Assert-Equal 'Started, with 2 minor errors' $vMinor2.reason 'Fix 4: minor wording says "Started, with 2 minor errors"'
         $vMinor1 = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false }) -RuntimeHealth ([pscustomobject]@{ result = 'minor'; errorCount = 1; playerLogChecked = $true }) -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
         Assert-Equal 'Started, with 1 minor error' $vMinor1.reason 'Fix 4: singular minor wording says "Started, with 1 minor error"'
+
+        # Test 16 (Safety Fix 5): Damaged compat_cache.json and runtime_health.json survive without throwing and move aside
+        $dmgToolDir = Join-Path $tempRoot 'DamagedCompatStores'
+        $dmgLocalDir = Join-Path $dmgToolDir 'local'
+        New-Item -ItemType Directory -Path $dmgLocalDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $dmgLocalDir 'compat_cache.json'), '{"entries":{"broken', (New-Object System.Text.UTF8Encoding($false)))
+        [System.IO.File]::WriteAllText((Join-Path $dmgLocalDir 'runtime_health.json'), '[1,2,3]', (New-Object System.Text.UTF8Encoding($false)))
+        $ccMap = Load-CompatCacheRaw -ToolDataDir $dmgToolDir
+        $rhMap = Load-RuntimeHealthStore -ToolDataDir $dmgToolDir
+        Assert-Equal 0 $ccMap.Count 'Safety Fix 5: Damaged compat_cache.json returns empty map instead of throwing'
+        Assert-Equal 0 $rhMap.Count 'Safety Fix 5: Wrong-shape runtime_health.json returns empty map instead of throwing'
+        $dmgCompatDir = Join-Path $dmgLocalDir 'damaged'
+        Assert-True (@(Get-ChildItem -LiteralPath $dmgCompatDir -Filter 'compat_cache.json*' -File -ErrorAction SilentlyContinue).Count -ge 1) 'Safety Fix 5: Damaged compat_cache.json moved to local\damaged\'
+        Assert-True (@(Get-ChildItem -LiteralPath $dmgCompatDir -Filter 'runtime_health.json*' -File -ErrorAction SilentlyContinue).Count -ge 1) 'Safety Fix 5: Damaged runtime_health.json moved to local\damaged\'
     }
 
     Write-Host ''

@@ -372,8 +372,13 @@ function Write-NdjsonEvent {
     )
     $line = ($Object | ConvertTo-Json -Depth 12 -Compress) + "`n"
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($line)
-    $Stream.Write($bytes, 0, $bytes.Length)
-    $Stream.Flush()
+    try {
+        $Stream.Write($bytes, 0, $bytes.Length)
+        $Stream.Flush()
+    } catch [System.IO.IOException], [System.Net.Sockets.SocketException], [System.ObjectDisposedException] {
+        # Client refreshed or closed mid-stream; ignore disconnect so long jobs finish cleanly
+        return
+    }
 }
 
 function Read-RequestJson {
@@ -531,6 +536,7 @@ function Build-StatusPayload {
         mods        = @($mods.ToArray())
         unmanaged   = @($unmanaged.ToArray())
         uninstalled = $uninstalled
+        notices     = [object[]]@(Pop-RecoveryNotices)
     }
 }
 
@@ -571,8 +577,21 @@ if (-not $NoBrowser) {
 }
 
 $running = $true
+$currentPageId = ''
+$shutdownDeadlineUtc = $null
+$shutdownDelaySeconds = 5
 try {
     while ($running) {
+        if ($null -ne $shutdownDeadlineUtc) {
+            while (-not $listener.Pending()) {
+                if ([DateTime]::UtcNow -ge $shutdownDeadlineUtc) {
+                    $running = $false
+                    break
+                }
+                Start-Sleep -Milliseconds 100
+            }
+            if (-not $running) { break }
+        }
         $client = $null
         $stream = $null
         try {
@@ -595,16 +614,19 @@ try {
         $method = $req.Method
 
         try {
-            # Serve main HTML without requiring token (injects per-session token)
+            # Serve main HTML without requiring token (injects per-session token and per-load page id)
             if ($method -eq 'GET' -and ($path -eq '/' -or $path -eq '/index.html')) {
                 if (-not (Test-Path -LiteralPath $uiPath -PathType Leaf)) {
                     Write-HttpResponse -Response $res -StatusCode 500 -ContentType 'text/plain; charset=utf-8' -Body 'ui.html not found.'
                     continue
                 }
+                $shutdownDeadlineUtc = $null
+                $currentPageId = [guid]::NewGuid().ToString('N')
                 $script:GuiConfig = Load-Config
                 $initCfgJson = (Build-SafeConfigPayload | ConvertTo-Json -Depth 5 -Compress)
                 $html = [System.IO.File]::ReadAllText($uiPath, [System.Text.Encoding]::UTF8)
                 $html = $html.Replace('__SESSION_TOKEN__', $sessionToken)
+                $html = $html.Replace('__PAGE_ID__', $currentPageId)
                 $html = $html.Replace('__INITIAL_CONFIG__', $initCfgJson)
                 Write-HttpResponse -Response $res -StatusCode 200 -ContentType 'text/html; charset=utf-8' -Body $html
                 continue
@@ -632,8 +654,19 @@ try {
             }
 
             if ($method -eq 'POST' -and $path -eq '/api/shutdown') {
-                Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true })
-                $running = $false
+                $reqPageId = [string]$req.QueryString['pageId']
+                if ([string]::IsNullOrWhiteSpace($reqPageId) -and -not [string]::IsNullOrWhiteSpace([string]$req.Body)) {
+                    try {
+                        $sb = Read-RequestJson -Request $req
+                        $reqPageId = [string](Get-ObjectProperty -Object $sb -Name 'pageId' -Default '')
+                    } catch { }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($currentPageId) -and -not [string]::IsNullOrWhiteSpace($reqPageId) -and $reqPageId -cne $currentPageId) {
+                    Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; ignored = $true })
+                    continue
+                }
+                $shutdownDeadlineUtc = [DateTime]::UtcNow.AddSeconds($shutdownDelaySeconds)
+                Write-JsonResponse -Response $res -Data ([ordered]@{ ok = $true; pending = $true })
                 continue
             }
 
@@ -742,6 +775,7 @@ try {
                             & $emit "Migrating $($m.Id) to NOMM ($idxItem/$totalItems)..." $idxItem $totalItems $m.Id
                             $hRes = Invoke-NommHandoff -GitHubMod $m -NomnomRecord $scanItem.NomnomRecord -GameDir $script:ResolvedGameDir -Config $script:GuiConfig -MaxBackups $script:GuiConfig.maxBackupsPerMod
                             $msg = if ($hRes.Upgraded) { "Handed off to NOMM '$($hRes.NommId)' and upgraded to $($hRes.Version)" } else { "Handed off to NOMM '$($hRes.NommId)' (kept newer local $($hRes.Version))" }
+                            if ([bool](Get-ObjectProperty -Object $hRes -Name 'KeptDisabled' -Default $false)) { $msg = "$msg (kept disabled)" }
                             Write-AppLog -Message $msg
                             $outcomes.Add([ordered]@{ id = $m.Id; ok = $true; action = 'handoff'; message = $msg; version = $hRes.Version })
                         } elseif ($scanItem.Status -eq 'UPDATE' -and $null -ne $scanItem.GitHubRelease) {
@@ -871,6 +905,7 @@ try {
                 $script:LastAddPreview = @{
                     Gh             = $gh
                     ExistingNomnom = $existingNomnom
+                    NomnomIndex    = $nomnom
                     Release        = $ghRel
                     UsePre         = $usePre
                     Candidates     = $candidates
@@ -940,6 +975,7 @@ try {
                     $preview = @{
                         Gh             = $gh
                         ExistingNomnom = $existingNomnom
+                        NomnomIndex    = $nomnom
                         Release        = $ghRel
                         UsePre         = $usePre
                         Candidates     = @(Get-CandidateModAssets -Assets $ghRel.Assets -ModType $modType)
@@ -959,6 +995,12 @@ try {
                 $existingNomnom = $preview.ExistingNomnom
                 $ghRel = $preview.Release
                 $modName = if ($null -ne $existingNomnom) { [string]$existingNomnom.Id } else { [string]$gh.Repo }
+                $previewNomnom = Get-ObjectProperty -Object $preview -Name 'NomnomIndex' -Default $null
+                $disabledHit = Find-DisabledModCopy -GameDir $script:ResolvedGameDir -ModIds @($modName, [string]$gh.Repo) -RepoKey $gh.Key -Config $script:GuiConfig -NomnomIndex $previewNomnom
+                if ($null -ne $disabledHit) {
+                    & $replyDone ([ordered]@{ ok = $false; error = "$($disabledHit.Id) is already installed but disabled. Enable it, then update it." }) 409
+                    continue
+                }
                 $pluginsDir = Join-Path $script:ResolvedGameDir 'BepInEx\plugins'
                 $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
                 $preTargetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
@@ -1258,7 +1300,7 @@ try {
                         continue
                     }
                     $rec = $nomnom.ById[$id.ToLowerInvariant()]
-                    $iRes = Install-NomnomMod -NomnomRecord $rec -GameDir $script:ResolvedGameDir -IncludePrereleases $usePre -ProgressCallback $emit -MaxBackups $script:GuiConfig.maxBackupsPerMod
+                    $iRes = Install-NomnomMod -NomnomRecord $rec -GameDir $script:ResolvedGameDir -IncludePrereleases $usePre -ProgressCallback $emit -MaxBackups $script:GuiConfig.maxBackupsPerMod -Config $script:GuiConfig -NomnomIndex $nomnom
                     $bakNote = if (-not [string]::IsNullOrWhiteSpace([string](Get-ObjectProperty -Object $iRes -Name 'BackupPath' -Default ''))) { ' (backup saved)' } else { '' }
                     $msg = "Installed '$($iRes.DisplayName)' ($($iRes.Version))$bakNote."
                     $kmWarn = ''

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     End-to-end local HTTP tests for nomm_gh_gui.ps1 (isolated temp game & data dirs).
 #>
@@ -597,11 +597,169 @@ public class TestModPlugin { public void Awake() {} }
     Assert-Equal 'bp.cfg' @($mBp.settingsFiles)[0] 'Blueprinter settingsFiles contains only bp.cfg'
     Assert-True ($null -ne $mLoose.PSObject.Properties['settingsFiles'] -and @($mLoose.settingsFiles).Count -eq 0) 'Loose single-file mod has empty settingsFiles'
 
-    Write-Host 'Testing /api/shutdown...' -ForegroundColor Cyan
-    $shutRes = Invoke-RestMethod -Uri "$baseUrl/api/shutdown" -Method Post -Headers $hdr -TimeoutSec 5
+    Write-Host 'Testing F5 refresh debounce, stale pageId ignore, client disconnect during stream, and delayed /api/shutdown...' -ForegroundColor Cyan
+    $page1Html = [string](Invoke-WebRequest -Uri "$baseUrl/" -UseBasicParsing -TimeoutSec 5).Content
+    $mPid1 = [regex]::Match($page1Html, "const PAGE_ID = '([^']+)';")
+    Assert-True ($mPid1.Success -and $mPid1.Groups[1].Value -ne '__PAGE_ID__' -and $mPid1.Groups[1].Value.Length -ge 8) 'GET / injects a real PAGE_ID'
+    $pageId1 = if ($mPid1.Success) { $mPid1.Groups[1].Value } else { '' }
+
+    $page2Html = [string](Invoke-WebRequest -Uri "$baseUrl/" -UseBasicParsing -TimeoutSec 5).Content
+    $mPid2 = [regex]::Match($page2Html, "const PAGE_ID = '([^']+)';")
+    $pageId2 = if ($mPid2.Success) { $mPid2.Groups[1].Value } else { '' }
+    Assert-True ($mPid2.Success -and $pageId2 -ne $pageId1) 'Second GET / generates a new distinct PAGE_ID'
+
+    # Stale pageId shutdown signal arriving after new page loaded must be ignored
+    $staleShut = Invoke-RestMethod -Uri "$baseUrl/api/shutdown?token=$token&pageId=$pageId1" -Method Post -TimeoutSec 5
+    Assert-True ([bool]$staleShut.ok -and [bool]($staleShut.PSObject.Properties['ignored'] -and $staleShut.ignored)) 'Shutdown from stale PAGE_ID is ignored'
+
+    # Current pageId shutdown followed by a new GET / within the 5s wait cancels shutdown
+    $cancelShut = Invoke-RestMethod -Uri "$baseUrl/api/shutdown?token=$token&pageId=$pageId2" -Method Post -TimeoutSec 5
+    Assert-True ([bool]$cancelShut.ok) 'Current PAGE_ID shutdown accepted'
+    Start-Sleep -Milliseconds 300
+    $page3Html = [string](Invoke-WebRequest -Uri "$baseUrl/" -UseBasicParsing -TimeoutSec 5).Content
+    $mPid3 = [regex]::Match($page3Html, "const PAGE_ID = '([^']+)';")
+    $pageId3 = if ($mPid3.Success) { $mPid3.Groups[1].Value } else { '' }
+    Start-Sleep -Seconds 6
+    $pingStillUp = Invoke-RestMethod -Uri "$baseUrl/api/ping" -Headers $hdr -TimeoutSec 5
+    Assert-True ([bool]$pingStillUp.ok) 'Server stays running after GET / cancels pending shutdown'
+
+    # Client disconnecting partway during a real streaming install (/api/catalog/install/stream) still finishes installing cleanly
+    $instDlListener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $instDlListener.Start()
+    $instDlPort = ([System.Net.IPEndPoint]$instDlListener.LocalEndpoint).Port
+    $instDlPs = [powershell]::Create()
+    $instDlPs.AddScript({
+        param($listener)
+        while ($true) {
+            try { $c = $listener.AcceptTcpClient() } catch { break }
+            try {
+                $s = $c.GetStream()
+                $buf = New-Object byte[] 2048
+                $null = $s.Read($buf, 0, $buf.Length)
+                Start-Sleep -Milliseconds 350
+                $payload = [System.Text.Encoding]::UTF8.GetBytes('disconnect-install-dll-bytes')
+                $hdrBytes = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($payload.Length)`r`nConnection: close`r`n`r`n")
+                $s.Write($hdrBytes, 0, $hdrBytes.Length)
+                $s.Write($payload, 0, $payload.Length)
+                $s.Flush()
+            } catch { } finally { try { $c.Close() } catch { } }
+        }
+    }).AddArgument($instDlListener) | Out-Null
+    $instDlAsync = $instDlPs.BeginInvoke()
+    try {
+        # Seed catalog cache with a mod served by our delayed loopback server
+        $discManifest = "[{`"id`":`"DiscInstallMod`",`"displayName`":`"DiscInstallMod`",`"artifacts`":[{`"fileName`":`"DiscInstallMod.dll`",`"version`":`"1.0.0`",`"category`":`"release`",`"type`":`"plugin`",`"downloadUrl`":`"http://127.0.0.1:$instDlPort/DiscInstallMod.dll`"}]}]"
+        $discStateObj = @{ httpCache = @{ 'http://127.0.0.1:1/manifest.json' = @{ etag = '"disc"'; body = $discManifest; fetchedAt = '2026-12-20T00:00:00Z' } } }
+        [System.IO.File]::WriteAllText((Join-Path $localDir 'state.json'), ($discStateObj | ConvertTo-Json -Depth 6), $utf8NoBom)
+        # Refresh server's cached state via /api/status
+        Invoke-RestMethod -Uri "$baseUrl/api/status" -Headers $hdr -TimeoutSec 15 | Out-Null
+
+        $discClient = New-Object System.Net.Sockets.TcpClient('127.0.0.1', $port)
+        $discStream = $discClient.GetStream()
+        $discBody = '{"id":"DiscInstallMod","includePrereleases":false}'
+        $rawReq = "POST /api/catalog/install/stream HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nX-Session-Token: $token`r`nContent-Type: application/json`r`nContent-Length: $($discBody.Length)`r`nConnection: close`r`n`r`n$discBody"
+        $rawBytes = [System.Text.Encoding]::ASCII.GetBytes($rawReq)
+        $discStream.Write($rawBytes, 0, $rawBytes.Length)
+        $discStream.Flush()
+        $readBuf = New-Object byte[] 128
+        try { $null = $discStream.Read($readBuf, 0, $readBuf.Length) } catch { }
+        # Disconnect client right after initial NDJSON progress event while download is still in flight
+        $discClient.Close()
+
+        $discDllPath = Join-Path $mockGame 'BepInEx\plugins\DiscInstallMod\DiscInstallMod.dll'
+        $discMetaPath = Join-Path $mockGame 'BepInEx\plugins\DiscInstallMod\meta.json'
+        $installedOk = $false
+        for ($w = 0; $w -lt 25; $w++) {
+            if ((Test-Path -LiteralPath $discDllPath -PathType Leaf) -and (Test-Path -LiteralPath $discMetaPath -PathType Leaf)) {
+                $installedOk = $true
+                break
+            }
+            Start-Sleep -Milliseconds 150
+        }
+        Assert-True $installedOk 'Streaming install finishes writing DLL and meta.json even after client disconnects partway'
+        $pingAfterDisc = Invoke-RestMethod -Uri "$baseUrl/api/ping" -Headers $hdr -TimeoutSec 5
+        Assert-True ([bool]$pingAfterDisc.ok) 'Server stays healthy after client disconnect during streaming install'
+
+        # Follow-up 1: Multi-mod repo via /api/catalog/install — disabled ModA does not block sibling ModB, but ModA itself is refused
+        $multiDisDir = Join-Path $mockGame 'BepInEx\disabledPlugins\MultiModA'
+        New-Item -ItemType Directory -Path $multiDisDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $multiDisDir 'MultiModA.dll'), 'multi-a-dis', $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $multiDisDir 'meta.json'), '{"id":"MultiModA","artifact":{"fileName":"MultiModA.dll","version":"1.0.0","category":"release","type":"plugin","downloadUrl":"https://github.com/sharedowner/sharedrepo/releases/download/v1.0.0/MultiModA.dll"}}', $utf8NoBom)
+        $multiManifest = "[{`"id`":`"MultiModA`",`"displayName`":`"MultiModA`",`"githubOwner`":`"sharedowner`",`"githubRepoName`":`"sharedrepo`",`"artifacts`":[{`"fileName`":`"MultiModA.dll`",`"version`":`"1.0.0`",`"category`":`"release`",`"type`":`"plugin`",`"downloadUrl`":`"http://127.0.0.1:$instDlPort/MultiModA.dll`"}]},{`"id`":`"MultiModB`",`"displayName`":`"MultiModB`",`"githubOwner`":`"sharedowner`",`"githubRepoName`":`"sharedrepo`",`"artifacts`":[{`"fileName`":`"MultiModB.dll`",`"version`":`"1.0.0`",`"category`":`"release`",`"type`":`"plugin`",`"downloadUrl`":`"http://127.0.0.1:$instDlPort/MultiModB.dll`"}]}]"
+        $multiStateObj = @{ httpCache = @{ 'http://127.0.0.1:1/manifest.json' = @{ etag = '"multi"'; body = $multiManifest; fetchedAt = '2026-12-20T00:00:00Z' } } }
+        [System.IO.File]::WriteAllText((Join-Path $localDir 'state.json'), ($multiStateObj | ConvertTo-Json -Depth 6), $utf8NoBom)
+        Invoke-RestMethod -Uri "$baseUrl/api/status" -Headers $hdr -TimeoutSec 15 | Out-Null
+
+        $multiBRes = Invoke-RestMethod -Uri "$baseUrl/api/catalog/install" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"id":"MultiModB","includePrereleases":false}' -TimeoutSec 10
+        Assert-True ([bool]$multiBRes.ok) '/api/catalog/install allows sibling MultiModB from same multi-mod repo'
+        Assert-True (Test-Path -LiteralPath (Join-Path $mockGame 'BepInEx\plugins\MultiModB\MultiModB.dll') -PathType Leaf) 'Sibling MultiModB installed cleanly via /api/catalog/install'
+
+        $multiAErr = ''
+        try {
+            Invoke-WebRequest -Uri "$baseUrl/api/catalog/install" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"id":"MultiModA","includePrereleases":false}' -UseBasicParsing -TimeoutSec 10 | Out-Null
+        } catch {
+            if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $multiAErr = $_.ErrorDetails.Message } else { $multiAErr = $_.Exception.Message }
+        }
+        Assert-True ($multiAErr -match 'MultiModA is already installed but disabled') '/api/catalog/install refuses disabled MultiModA and names it'
+    } finally {
+        try { $instDlListener.Stop() } catch { }
+        try { $instDlPs.EndInvoke($instDlAsync) | Out-Null } catch { }
+        try { $instDlPs.Dispose() } catch { }
+    }
+
+    Write-Host 'Testing /api/shutdown (no new GET / -> exits within 10s)...' -ForegroundColor Cyan
+    $shutRes = Invoke-RestMethod -Uri "$baseUrl/api/shutdown?pageId=$pageId3" -Method Post -Headers $hdr -TimeoutSec 5
     Assert-True ([bool]$shutRes.ok) 'POST /api/shutdown returned ok=true'
-    $exited = $proc.WaitForExit(5000)
-    Assert-True $exited 'GUI server process exited cleanly after /api/shutdown'
+    $exited = $proc.WaitForExit(10000)
+    Assert-True $exited 'GUI server process exited cleanly within 10s after /api/shutdown'
+
+    Write-Host 'Testing GUI startup recovery with damaged config/state/secrets...' -ForegroundColor Cyan
+    $recDataDir = Join-Path $tempRoot 'RecoveredGuiData'
+    $recLocalDir = Join-Path $recDataDir 'local'
+    New-Item -ItemType Directory -Path $recLocalDir -Force | Out-Null
+    $recGoodJson = '{"nomnomManifestUrl":"http://127.0.0.1:1/manifest.json","includeDisabledPlugins":true,"autoHandoffToNomm":true,"maxBackupsPerMod":6,"pinnedMods":["RecoveredPin"],"modOverrides":{},"githubMods":[]}'
+    [System.IO.File]::WriteAllText((Join-Path $recLocalDir 'config.last-good.json'), $recGoodJson, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $recDataDir 'config.json'), '{"maxBackupsPerMod": 6, broken', $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $recLocalDir 'state.json'), '{"httpCache": {broken', $utf8NoBom)
+    $guiSecretSentinel = 'GUI_MADE_UP_SECRET_445566'
+    [System.IO.File]::WriteAllText((Join-Path $recLocalDir 'secrets.json'), "{`"githubToken`":`"$guiSecretSentinel`", broken", $utf8NoBom)
+
+    $recTcp = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $recTcp.Start()
+    $recPort = ([System.Net.IPEndPoint]$recTcp.LocalEndpoint).Port
+    $recTcp.Stop()
+    $recBase = "http://127.0.0.1:$recPort"
+    $recProc = Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$guiScript`"",
+        '-GameDir', "`"$mockGame`"", '-ToolDataDir', "`"$recDataDir`"", '-Port', $recPort, '-NoBrowser'
+    ) -WindowStyle Hidden -PassThru
+    try {
+        $recHtml = ''
+        for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Milliseconds 250
+            try { $recHtml = [string](Invoke-WebRequest -Uri "$recBase/" -UseBasicParsing -TimeoutSec 2).Content; break } catch { }
+        }
+        Assert-True ($recHtml -match '__SESSION_TOKEN__' -eq $false -and $recHtml.Length -gt 100) 'GUI starts cleanly despite damaged config.json, state.json, and secrets.json'
+        $recTokM = [regex]::Match($recHtml, "const SESSION_TOKEN = '([^']+)';")
+        $recPidM = [regex]::Match($recHtml, "const PAGE_ID = '([^']+)';")
+        $recHdr = @{ 'X-Session-Token' = $recTokM.Groups[1].Value }
+        $recStatusRaw = [string](Invoke-WebRequest -Uri "$recBase/api/status" -Headers $recHdr -UseBasicParsing -TimeoutSec 15).Content
+        $recStatus1 = $recStatusRaw | ConvertFrom-Json
+        Assert-Equal 6 $recStatus1.config.maxBackupsPerMod 'Recovered GUI loaded maxBackupsPerMod=6 from last-good copy'
+        Assert-True (@($recStatus1.notices).Count -ge 1) 'First /api/status returns recovery notice(s)'
+        Assert-True ($recStatusRaw -notlike "*$guiSecretSentinel*") 'Secret text never appears in /api/status response'
+        $recStatus2 = Invoke-RestMethod -Uri "$recBase/api/status" -Headers $recHdr -TimeoutSec 15
+        Assert-Equal 0 @($recStatus2.notices).Count 'Recovery notice does not repeat on second /api/status'
+        $recDmgDir = Join-Path $recLocalDir 'damaged'
+        Assert-True (@(Get-ChildItem -LiteralPath $recDmgDir -File -ErrorAction SilentlyContinue).Count -ge 3) 'Damaged config, state, and secrets files preserved in local\damaged\'
+        $recLogs = (@(Get-ChildItem -LiteralPath (Join-Path $recLocalDir 'logs') -File -ErrorAction SilentlyContinue | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n")
+        Assert-True ($recLogs -notlike "*$guiSecretSentinel*") 'Secret text never appears in GUI logs'
+        $recPidVal = if ($recPidM.Success) { $recPidM.Groups[1].Value } else { '' }
+        Invoke-RestMethod -Uri "$recBase/api/shutdown?pageId=$recPidVal" -Method Post -Headers $recHdr -TimeoutSec 5 | Out-Null
+        $null = $recProc.WaitForExit(10000)
+    } finally {
+        if ($null -ne $recProc -and -not $recProc.HasExited) { try { $recProc.Kill() } catch { } }
+    }
 
     Write-Host 'Testing single-element Format-AssetCandidates JSON array regression...' -ForegroundColor Cyan
     $fmtCheckScript = Join-Path $tempRoot 'check_fmt.ps1'

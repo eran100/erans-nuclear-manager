@@ -53,6 +53,8 @@ $script:LastRateLimit = @{
     ResetUtc  = $null
 }
 
+$script:RecoveryNotices = New-Object System.Collections.Generic.List[string]
+
 $script:ResolvedGameDir = if ($GameDir) { $GameDir } else { Split-Path -Parent $script:ToolDir }
 
 # ============================================================================
@@ -67,8 +69,82 @@ function Write-Utf8NoBom {
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Path $parent -Force | Out-Null
     }
+    $targetDir = if ($parent) { $parent } else { (Get-Location).Path }
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    $tmpPath = Join-Path $targetDir (".{0}.{1}.tmp" -f $leaf, [guid]::NewGuid().ToString('N'))
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
+    try {
+        [System.IO.File]::WriteAllText($tmpPath, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            [System.IO.File]::Replace($tmpPath, $Path, [NullString]::Value)
+        } else {
+            [System.IO.File]::Move($tmpPath, $Path)
+        }
+    } catch {
+        if (Test-Path -LiteralPath $tmpPath -PathType Leaf) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
+}
+
+function Add-RecoveryNotice {
+    param([Parameter(Mandatory = $true)][string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Message)) { return }
+    Write-AppLog -Level 'WARN' -Message $Message
+    if (-not $script:RecoveryNotices.Contains($Message)) {
+        $script:RecoveryNotices.Add($Message)
+    }
+}
+
+function Pop-RecoveryNotices {
+    if ($script:RecoveryNotices.Count -eq 0) {
+        return @()
+    }
+    $items = [object[]]$script:RecoveryNotices.ToArray()
+    $script:RecoveryNotices.Clear()
+    return $items
+}
+
+function Move-DamagedFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$DamagedDir = ''
+    )
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $targetDir = if (-not [string]::IsNullOrWhiteSpace($DamagedDir)) { $DamagedDir } else { Join-Path $script:LocalDir 'damaged' }
+    if (-not (Test-Path -LiteralPath $targetDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
+    }
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+    $dest = Join-Path $targetDir ("{0}.{1}.damaged" -f $leaf, $stamp)
+    if (Test-Path -LiteralPath $dest) {
+        $dest = Join-Path $targetDir ("{0}.{1}-{2}.damaged" -f $leaf, $stamp, ([guid]::NewGuid().ToString('N').Substring(0, 6)))
+    }
+    [System.IO.File]::Move($Path, $dest)
+    return $dest
+}
+
+function Read-JsonObjectSafe {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [pscustomobject]@{ Status = 'Missing'; Value = $null }
+    }
+    # Let IOException / UnauthorizedAccessException propagate: locked or unreadable files are NOT damage.
+    $raw = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        return [pscustomobject]@{ Status = 'Damaged'; Value = $null }
+    }
+    try {
+        $parsed = $raw | ConvertFrom-Json
+    } catch {
+        return [pscustomobject]@{ Status = 'Damaged'; Value = $null }
+    }
+    if ($null -eq $parsed -or ($parsed -is [System.Array]) -or (-not ($parsed -is [System.Management.Automation.PSCustomObject] -or $parsed -is [System.Collections.IDictionary]))) {
+        return [pscustomobject]@{ Status = 'Damaged'; Value = $null }
+    }
+    return [pscustomobject]@{ Status = 'Ok'; Value = $parsed }
 }
 
 function Read-JsonFile {
@@ -237,14 +313,8 @@ function Get-DefaultConfig {
     }
 }
 
-function Load-Config {
-    $cfg = Read-JsonFile -Path $script:ConfigPath
-    if ($null -eq $cfg) {
-        $cfg = Get-DefaultConfig
-        Save-Config -Config $cfg
-        return $cfg
-    }
-    # Ensure required properties exist
+function ConvertTo-NormalizedConfig {
+    param([Parameter(Mandatory = $true)]$Cfg)
     $defaults = @{
         nomnomManifestUrl      = $script:DefaultNomnomUrl
         includeDisabledPlugins = $true
@@ -255,24 +325,60 @@ function Load-Config {
         aiModel                = ''
     }
     foreach ($k in $defaults.Keys) {
-        if ($null -eq $cfg.PSObject.Properties[$k]) {
-            $cfg | Add-Member -MemberType NoteProperty -Name $k -Value $defaults[$k]
+        if ($null -eq $Cfg.PSObject.Properties[$k]) {
+            $Cfg | Add-Member -MemberType NoteProperty -Name $k -Value $defaults[$k]
         }
     }
-    if ($null -eq $cfg.PSObject.Properties['pinnedMods'] -or $null -eq $cfg.pinnedMods) {
-        $cfg | Add-Member -MemberType NoteProperty -Name 'pinnedMods' -Value @() -Force
+    if ($null -eq $Cfg.PSObject.Properties['pinnedMods'] -or $null -eq $Cfg.pinnedMods) {
+        $Cfg | Add-Member -MemberType NoteProperty -Name 'pinnedMods' -Value @() -Force
     }
-    if ($null -eq $cfg.PSObject.Properties['modOverrides'] -or $null -eq $cfg.modOverrides) {
-        $cfg | Add-Member -MemberType NoteProperty -Name 'modOverrides' -Value ([pscustomobject]@{}) -Force
+    if ($null -eq $Cfg.PSObject.Properties['modOverrides'] -or $null -eq $Cfg.modOverrides) {
+        $Cfg | Add-Member -MemberType NoteProperty -Name 'modOverrides' -Value ([pscustomobject]@{}) -Force
     }
-    if ($null -eq $cfg.PSObject.Properties['githubMods'] -or $null -eq $cfg.githubMods) {
-        $cfg | Add-Member -MemberType NoteProperty -Name 'githubMods' -Value @() -Force
+    if ($null -eq $Cfg.PSObject.Properties['githubMods'] -or $null -eq $Cfg.githubMods) {
+        $Cfg | Add-Member -MemberType NoteProperty -Name 'githubMods' -Value @() -Force
     }
+    return $Cfg
+}
+
+function Load-Config {
+    $res = Read-JsonObjectSafe -Path $script:ConfigPath
+    $lastGoodPath = Join-Path $script:LocalDir 'config.last-good.json'
+    if ($res.Status -eq 'Missing') {
+        $cfg = Get-DefaultConfig
+        Save-Config -Config $cfg
+        return $cfg
+    }
+    if ($res.Status -eq 'Damaged') {
+        Ensure-LocalDirs
+        Move-DamagedFile -Path $script:ConfigPath | Out-Null
+        $goodRes = $null
+        try { $goodRes = Read-JsonObjectSafe -Path $lastGoodPath } catch { $goodRes = $null }
+        if ($null -ne $goodRes -and $goodRes.Status -eq 'Ok') {
+            $cfg = ConvertTo-NormalizedConfig -Cfg $goodRes.Value
+            Save-Config -Config $cfg -SkipLastGoodBackup
+            Add-RecoveryNotice -Message 'Your settings file was damaged. The last good copy was restored.'
+            return $cfg
+        }
+        $cfg = Get-DefaultConfig
+        Save-Config -Config $cfg -SkipLastGoodBackup
+        Add-RecoveryNotice -Message 'Your settings file was damaged and there was no good copy, so defaults are in use. Mods you added from GitHub need to be added again.'
+        return $cfg
+    }
+    $cfg = ConvertTo-NormalizedConfig -Cfg $res.Value
+    try {
+        Ensure-LocalDirs
+        $rawGood = [System.IO.File]::ReadAllText($script:ConfigPath, [System.Text.Encoding]::UTF8)
+        Write-Utf8NoBom -Path $lastGoodPath -Content $rawGood
+    } catch { }
     return $cfg
 }
 
 function Save-Config {
-    param([Parameter(Mandatory = $true)]$Config)
+    param(
+        [Parameter(Mandatory = $true)]$Config,
+        [switch]$SkipLastGoodBackup
+    )
     # Force array types to avoid PS 5.1 collapsing empty/single arrays improperly
     $pinned = @($Config.pinnedMods | Where-Object { $_ })
     $ghMods = @($Config.githubMods | Where-Object { $_ })
@@ -292,6 +398,13 @@ function Save-Config {
         githubMods             = @($ghMods)
     }
     Save-JsonFile -Path $script:ConfigPath -Object $out -Depth 10
+    if (-not $SkipLastGoodBackup) {
+        try {
+            Ensure-LocalDirs
+            $lastGoodPath = Join-Path $script:LocalDir 'config.last-good.json'
+            Save-JsonFile -Path $lastGoodPath -Object $out -Depth 10
+        } catch { }
+    }
 }
 
 function Get-ModOverride {
@@ -332,15 +445,23 @@ function Set-ModOverride {
 
 function Load-State {
     Ensure-LocalDirs
-    $state = Read-JsonFile -Path $script:StatePath
-    if ($null -eq $state) {
+    $res = Read-JsonObjectSafe -Path $script:StatePath
+    if ($res.Status -eq 'Missing') {
         return [ordered]@{
             httpCache = [ordered]@{}
         }
     }
+    if ($res.Status -eq 'Damaged') {
+        Move-DamagedFile -Path $script:StatePath | Out-Null
+        Add-RecoveryNotice -Message 'The download cache file was damaged and has been reset.'
+        return [ordered]@{
+            httpCache = [ordered]@{}
+        }
+    }
+    $state = $res.Value
     $dict = [ordered]@{ httpCache = [ordered]@{} }
     $cache = Get-ObjectProperty -Object $state -Name 'httpCache'
-    if ($null -ne $cache) {
+    if ($null -ne $cache -and ($cache -is [System.Management.Automation.PSCustomObject] -or $cache -is [System.Collections.IDictionary])) {
         foreach ($p in $cache.PSObject.Properties) {
             $dict.httpCache[$p.Name] = [ordered]@{
                 etag      = Get-ObjectProperty -Object $p.Value -Name 'etag'
@@ -358,11 +479,23 @@ function Save-State {
     Save-JsonFile -Path $script:StatePath -Object $State -Depth 8
 }
 
+function Read-SecretsSafe {
+    $res = Read-JsonObjectSafe -Path $script:SecretsPath
+    if ($res.Status -eq 'Missing') { return $null }
+    if ($res.Status -eq 'Damaged') {
+        Ensure-LocalDirs
+        Move-DamagedFile -Path $script:SecretsPath | Out-Null
+        Add-RecoveryNotice -Message 'Your saved credentials file was damaged and moved aside. Re-enter your GitHub token or AI key in Settings if needed.'
+        return $null
+    }
+    return $res.Value
+}
+
 function Get-GitHubToken {
     if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
         return $env:GITHUB_TOKEN.Trim()
     }
-    $secrets = Read-JsonFile -Path $script:SecretsPath
+    $secrets = Read-SecretsSafe
     $tok = Get-ObjectProperty -Object $secrets -Name 'githubToken'
     if (-not [string]::IsNullOrWhiteSpace($tok)) {
         return $tok.Trim()
@@ -373,7 +506,7 @@ function Get-GitHubToken {
 function Save-GitHubToken {
     param([string]$Token)
     Ensure-LocalDirs
-    $existing = Read-JsonFile -Path $script:SecretsPath
+    $existing = Read-SecretsSafe
     $aiKey = Get-ObjectProperty -Object $existing -Name 'aiApiKey'
     $out = [ordered]@{}
     if (-not [string]::IsNullOrWhiteSpace($Token)) {
@@ -395,7 +528,7 @@ function Get-AiApiKey {
     if (-not [string]::IsNullOrWhiteSpace($env:COMMAND_CODE_API_KEY)) {
         return $env:COMMAND_CODE_API_KEY.Trim()
     }
-    $secrets = Read-JsonFile -Path $script:SecretsPath
+    $secrets = Read-SecretsSafe
     $key = Get-ObjectProperty -Object $secrets -Name 'aiApiKey'
     if (-not [string]::IsNullOrWhiteSpace($key)) {
         return $key.Trim()
@@ -406,7 +539,7 @@ function Get-AiApiKey {
 function Save-AiApiKey {
     param([string]$ApiKey)
     Ensure-LocalDirs
-    $existing = Read-JsonFile -Path $script:SecretsPath
+    $existing = Read-SecretsSafe
     $ghTok = Get-ObjectProperty -Object $existing -Name 'githubToken'
     $out = [ordered]@{}
     if (-not [string]::IsNullOrWhiteSpace($ghTok)) {
@@ -2775,11 +2908,25 @@ function Invoke-NommHandoff {
     Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
     $pluginsDir = Join-Path $GameDir 'BepInEx\plugins'
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
+    $disabledDir = Join-Path $GameDir 'BepInEx\disabledPlugins'
     $isAddon = ($NomnomRecord.Type -eq 'addon') -or ($null -ne $NomnomRecord.Extends -and $NomnomRecord.Extends.id -ieq $script:BlueprinterId)
-    $targetRoot = if ($isAddon) { $addonsDir } else { $pluginsDir }
+    $isDisabled = ([string](Get-ObjectProperty -Object $GitHubMod -Name 'Location' -Default '') -eq 'disabled')
+
+    $targetRoot = if ($isDisabled) { $disabledDir } elseif ($isAddon) { $addonsDir } else { $pluginsDir }
     $targetFolder = Join-Path $targetRoot $NomnomRecord.Id
-    if (Test-Path -LiteralPath $targetFolder) {
-        Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
+
+    # Block if official ID is already installed in the opposite state (enabled vs disabled)
+    if ($isDisabled) {
+        $otherEnabledPlugin = Join-Path $pluginsDir $NomnomRecord.Id
+        $otherEnabledAddon = Join-Path $addonsDir $NomnomRecord.Id
+        if ((Test-Path -LiteralPath $otherEnabledPlugin) -or (Test-Path -LiteralPath $otherEnabledAddon)) {
+            throw "Cannot migrate '$($GitHubMod.Id)' to '$($NomnomRecord.Id)': '$($NomnomRecord.Id)' is already installed and enabled. Remove one copy first."
+        }
+    } else {
+        $otherDisabled = Join-Path $disabledDir $NomnomRecord.Id
+        if (Test-Path -LiteralPath $otherDisabled) {
+            throw "Cannot migrate '$($GitHubMod.Id)' to '$($NomnomRecord.Id)': '$($NomnomRecord.Id)' is already installed but disabled. Remove one copy first."
+        }
     }
 
     $nomnomArt = if ($GitHubMod.IncludePrereleases -and $null -ne $NomnomRecord.LatestAny) {
@@ -2790,36 +2937,10 @@ function Invoke-NommHandoff {
         $NomnomRecord.LatestAny
     }
 
-    # Backup existing GitHub-only folder
-    $handoffBackup = ''
-    if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
-        $handoffBackup = [string](Backup-ModFolder -ModId $GitHubMod.Id -FolderPath $GitHubMod.FolderPath -MaxBackups $MaxBackups -GitHubMetadata (Get-ObjectProperty -Object $GitHubMod -Name 'ConfigEntry' -Default $null))
-        if ([string]::IsNullOrWhiteSpace($handoffBackup)) {
-            throw "Failed to create backup before migrating '$($GitHubMod.Id)'."
-        }
-    }
-
-    # Move/rename folder to official NOMM path if different
-    if ($GitHubMod.FolderPath -ine $targetFolder) {
-        if (-not (Test-Path -LiteralPath $targetRoot)) {
-            New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
-        }
-        if (Test-Path -LiteralPath $targetFolder) {
-            # Merge into existing official folder if it already exists
-            Get-ChildItem -LiteralPath $GitHubMod.FolderPath -Force | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $targetFolder $_.Name) -Recurse -Force
-            }
-            Remove-Item -LiteralPath $GitHubMod.FolderPath -Recurse -Force
-        } elseif (Test-Path -LiteralPath $GitHubMod.FolderPath) {
-            Move-Item -LiteralPath $GitHubMod.FolderPath -Destination $targetFolder -Force
-        } else {
-            New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
-        }
-    }
-
     $nomnomVer = if ($null -ne $nomnomArt) { [string]$nomnomArt.version } else { '0.0.0' }
     $installedVer = [string]$GitHubMod.Version
     $cmp = Compare-ModVersion -VersionA $nomnomVer -VersionB $installedVer
+    $needsUpgrade = ($cmp -gt 0 -and $null -ne $nomnomArt)
 
     $finalVersion = $installedVer
     $finalFileName = [string]$GitHubMod.FileName
@@ -2828,70 +2949,228 @@ function Invoke-NommHandoff {
     $finalCategory = $GitHubMod.Category
     $upgraded = $false
 
-    if ($cmp -gt 0 -and $null -ne $nomnomArt) {
-        # NOMNOM is newer -> download & install NOMNOM artifact
-        $tmpFile = $DownloadOverridePath
-        $cleanupTmp = $false
-        $artFileName = [string](Get-ObjectProperty -Object $nomnomArt -Name 'fileName' -Default '')
-        $artUrl = [string](Get-ObjectProperty -Object $nomnomArt -Name 'downloadUrl' -Default '')
-        if ([string]::IsNullOrWhiteSpace($artFileName) -and $artUrl) {
-            $artFileName = [System.IO.Path]::GetFileName(([System.Uri]$artUrl).AbsolutePath)
+    $tmpFile = ''
+    $cleanupTmp = $false
+    $artFileName = ''
+    $artUrl = ''
+    $origTargetCfgStage = ''
+
+    try {
+        # 1. Download and verify BEFORE touching any installed folder or backup
+        if ($needsUpgrade) {
+            $tmpFile = $DownloadOverridePath
+            $artFileName = [string](Get-ObjectProperty -Object $nomnomArt -Name 'fileName' -Default '')
+            $artUrl = [string](Get-ObjectProperty -Object $nomnomArt -Name 'downloadUrl' -Default '')
+            if ([string]::IsNullOrWhiteSpace($artFileName) -and $artUrl) {
+                $artFileName = [System.IO.Path]::GetFileName(([System.Uri]$artUrl).AbsolutePath)
+            }
+            if ([string]::IsNullOrWhiteSpace($tmpFile)) {
+                $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $artFileName)
+                $cleanupTmp = $true
+                $artHash = [string](Get-ObjectProperty -Object $nomnomArt -Name 'hash' -Default '')
+                Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile -ExpectedSha256 $artHash
+            }
         }
-        if ([string]::IsNullOrWhiteSpace($tmpFile)) {
-            $tmpFile = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-{0}-{1}" -f [guid]::NewGuid().ToString('N'), $artFileName)
-            $cleanupTmp = $true
-            $artHash = [string](Get-ObjectProperty -Object $nomnomArt -Name 'hash' -Default '')
-            Invoke-DownloadFile -Url $artUrl -DestinationPath $tmpFile -ExpectedSha256 $artHash
+
+        # 2. Check game closed and files unlocked before backing up or moving
+        Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
+        $isDifferentFolder = ($GitHubMod.FolderPath -ine $targetFolder)
+        $targetExistedBefore = Test-Path -LiteralPath $targetFolder
+        if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
+            Assert-FilesUnlocked -TargetPath $GitHubMod.FolderPath -ModId $GitHubMod.Id -Action 'migrating this mod'
         }
+        if ($isDifferentFolder -and $targetExistedBefore) {
+            Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
+            Assert-FilesUnlocked -TargetPath $targetFolder -ModId $NomnomRecord.Id -SkipPreservedUserData -Action 'migrating this mod'
+        }
+
+        # 3. Back up GitHub folder AND any existing official target folder
+        $handoffBackup = ''
+        if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
+            $handoffBackup = [string](Backup-ModFolder -ModId $GitHubMod.Id -FolderPath $GitHubMod.FolderPath -MaxBackups $MaxBackups -GitHubMetadata (Get-ObjectProperty -Object $GitHubMod -Name 'ConfigEntry' -Default $null))
+            if ([string]::IsNullOrWhiteSpace($handoffBackup)) {
+                throw "Failed to create backup before migrating '$($GitHubMod.Id)'."
+            }
+        }
+        $targetBackup = ''
+        if ($isDifferentFolder -and $targetExistedBefore) {
+            $targetBackup = [string](Backup-ModFolder -ModId $NomnomRecord.Id -FolderPath $targetFolder -MaxBackups $MaxBackups)
+            if ([string]::IsNullOrWhiteSpace($targetBackup)) {
+                throw "Failed to create backup of existing '$($NomnomRecord.Id)' folder before migrating."
+            }
+        }
+
+        $isMerge = $isDifferentFolder -and $targetExistedBefore
+        $isSimpleMove = $isDifferentFolder -and (-not $targetExistedBefore)
+        $movedSimple = $false
+
+        $origTargetFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $origTargetDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        if ($isMerge) {
+            $tRootFull = [System.IO.Path]::GetFullPath($targetFolder).TrimEnd('\', '/')
+            $tPrefixLen = $tRootFull.Length + 1
+            foreach ($d in @(Get-ChildItem -LiteralPath $targetFolder -Recurse -Directory -Force -ErrorAction SilentlyContinue)) {
+                [void]$origTargetDirs.Add([System.IO.Path]::GetFullPath($d.FullName).Substring($tPrefixLen))
+            }
+            $origTargetCfgStage = Join-Path ([System.IO.Path]::GetTempPath()) ("nomm-gh-handoff-cfg-" + [guid]::NewGuid().ToString('N'))
+            foreach ($f in @(Get-ChildItem -LiteralPath $targetFolder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($tPrefixLen)
+                [void]$origTargetFiles.Add($rel)
+                if ($f.Extension -ieq '.cfg') {
+                    $cfgDest = Join-Path $origTargetCfgStage $rel
+                    $cfgParent = Split-Path -Parent $cfgDest
+                    if (-not (Test-Path -LiteralPath $cfgParent)) { New-Item -ItemType Directory -Path $cfgParent -Force | Out-Null }
+                    Copy-Item -LiteralPath $f.FullName -Destination $cfgDest -Force
+                }
+            }
+        }
+
+        # 4. Move/merge, install, write meta.json; roll back both folders completely on any failure
         try {
-            Assert-GameNotRunning -Action 'migrating mods' -SkipProcessCheck:$SkipProcessCheck
-            $finalHash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id -BackupPath $handoffBackup
-        } finally {
-            if ($cleanupTmp -and (Test-Path -LiteralPath $tmpFile)) {
-                Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+            if ($isSimpleMove) {
+                if (-not (Test-Path -LiteralPath $targetRoot)) {
+                    New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
+                }
+                if (Test-Path -LiteralPath $GitHubMod.FolderPath) {
+                    Move-Item -LiteralPath $GitHubMod.FolderPath -Destination $targetFolder -Force
+                    $movedSimple = $true
+                } else {
+                    New-Item -ItemType Directory -Path $targetFolder -Force | Out-Null
+                }
+            } elseif ($isMerge) {
+                $srcRootFull = [System.IO.Path]::GetFullPath($GitHubMod.FolderPath).TrimEnd('\', '/')
+                $srcPrefixLen = $srcRootFull.Length + 1
+                foreach ($sf in @(Get-ChildItem -LiteralPath $GitHubMod.FolderPath -Recurse -File -Force -ErrorAction Stop)) {
+                    $rel = [System.IO.Path]::GetFullPath($sf.FullName).Substring($srcPrefixLen)
+                    $destFile = Join-Path $targetFolder $rel
+                    $destParent = Split-Path -Parent $destFile
+                    if (-not (Test-Path -LiteralPath $destParent -PathType Container)) {
+                        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                    }
+                    $parts = @($rel -split '[\\/]')
+                    $isMapFile = ($sf.Extension -ieq '.nomapz') -or ($parts.Count -gt 1 -and ($parts[0..($parts.Count - 2)] -contains 'maps'))
+                    if ($isMapFile -and (Test-Path -LiteralPath $destFile -PathType Leaf)) {
+                        $srcHash = Get-Sha256HashString -FilePath $sf.FullName
+                        $dstHash = Get-Sha256HashString -FilePath $destFile
+                        if ($srcHash -ieq $dstHash) {
+                            continue
+                        }
+                        $baseName = [System.IO.Path]::GetFileNameWithoutExtension($sf.Name)
+                        $ext = $sf.Extension
+                        $n = 1
+                        $altDest = Join-Path $destParent ("{0}-{1}{2}" -f $baseName, $n, $ext)
+                        while (Test-Path -LiteralPath $altDest) {
+                            $n++
+                            $altDest = Join-Path $destParent ("{0}-{1}{2}" -f $baseName, $n, $ext)
+                        }
+                        Copy-Item -LiteralPath $sf.FullName -Destination $altDest -Force
+                    } else {
+                        Copy-Item -LiteralPath $sf.FullName -Destination $destFile -Force
+                    }
+                }
             }
-        }
-        $finalVersion = $nomnomVer
-        $finalFileName = $artFileName
-        $finalUrl = $artUrl
-        $finalCategory = [string](Get-ObjectProperty -Object $nomnomArt -Name 'category' -Default 'release')
-        $upgraded = $true
-    } else {
-        # Installed GitHub version >= NOMNOM version -> keep newer local files, compute hash if possible
-        if ($finalFileName) {
-            $candidateFile = Join-Path $targetFolder $finalFileName
-            if (Test-Path -LiteralPath $candidateFile -PathType Leaf) {
-                $finalHash = Get-Sha256HashString -FilePath $candidateFile
+
+            if ($needsUpgrade) {
+                $backupForInstall = if ($isMerge) { $targetBackup } else { $handoffBackup }
+                $finalHash = Install-ModAsset -AssetPath $tmpFile -AssetFileName $artFileName -TargetFolder $targetFolder -ModId $NomnomRecord.Id -BackupPath $backupForInstall
+                $finalVersion = $nomnomVer
+                $finalFileName = $artFileName
+                $finalUrl = $artUrl
+                $finalCategory = [string](Get-ObjectProperty -Object $nomnomArt -Name 'category' -Default 'release')
+                $upgraded = $true
+            } else {
+                if ($finalFileName) {
+                    $candidateFile = Join-Path $targetFolder $finalFileName
+                    if (Test-Path -LiteralPath $candidateFile -PathType Leaf) {
+                        $finalHash = Get-Sha256HashString -FilePath $candidateFile
+                    }
+                }
             }
+
+            $deps = if ($null -ne $nomnomArt) { @(Get-ObjectProperty -Object $nomnomArt -Name 'dependencies' -Default @() | Where-Object { $_ }) } else { @() }
+            $incomp = if ($null -ne $nomnomArt) { @(Get-ObjectProperty -Object $nomnomArt -Name 'incompatibilities' -Default @() | Where-Object { $_ }) } else { @() }
+            $metaJson = ConvertTo-NommMetaJson `
+                -Id $NomnomRecord.Id `
+                -FileName $finalFileName `
+                -Version $finalVersion `
+                -Category $(if (Test-IsPreReleaseCategory -Category $finalCategory) { 'preRelease' } else { 'release' }) `
+                -Type $(if ($isAddon) { 'addon' } else { 'plugin' }) `
+                -GameVersion $(if ($null -ne $nomnomArt) { Get-ObjectProperty -Object $nomnomArt -Name 'gameVersion' } else { $null }) `
+                -DownloadUrl $finalUrl `
+                -Hash $finalHash `
+                -Extends $NomnomRecord.Extends `
+                -Dependencies $deps `
+                -Incompatibilities $incomp
+            $metaPath = Join-Path $targetFolder 'meta.json'
+            Write-Utf8NoBom -Path $metaPath -Content $metaJson
+
+            # For merge, delete the old GitHub folder ONLY after everything else has succeeded
+            if ($isMerge -and (Test-Path -LiteralPath $GitHubMod.FolderPath)) {
+                Remove-Item -LiteralPath $GitHubMod.FolderPath -Recurse -Force
+            }
+        } catch {
+            try {
+                if ($isSimpleMove -and $movedSimple) {
+                    if (-not [string]::IsNullOrWhiteSpace($handoffBackup) -and (Test-Path -LiteralPath $handoffBackup -PathType Container) -and (Test-Path -LiteralPath $targetFolder -PathType Container)) {
+                        Restore-ModBackup -ModId $GitHubMod.Id -BackupPath $handoffBackup -TargetFolder $targetFolder -ContinueOnLocked
+                    }
+                    if ((Test-Path -LiteralPath $targetFolder) -and -not (Test-Path -LiteralPath $GitHubMod.FolderPath)) {
+                        Move-Item -LiteralPath $targetFolder -Destination $GitHubMod.FolderPath -Force
+                    }
+                } elseif ($isMerge) {
+                    if (-not [string]::IsNullOrWhiteSpace($targetBackup) -and (Test-Path -LiteralPath $targetBackup -PathType Container)) {
+                        Restore-ModBackup -ModId $NomnomRecord.Id -BackupPath $targetBackup -TargetFolder $targetFolder -ContinueOnLocked
+                    }
+                    $tRootFull = [System.IO.Path]::GetFullPath($targetFolder).TrimEnd('\', '/')
+                    $tPrefixLen = $tRootFull.Length + 1
+                    foreach ($f in @(Get-ChildItem -LiteralPath $targetFolder -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                        $rel = [System.IO.Path]::GetFullPath($f.FullName).Substring($tPrefixLen)
+                        if (-not $origTargetFiles.Contains($rel)) {
+                            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                    foreach ($d in @(Get-ChildItem -LiteralPath $targetFolder -Recurse -Directory -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length } -Descending)) {
+                        $rel = [System.IO.Path]::GetFullPath($d.FullName).Substring($tPrefixLen)
+                        if (-not $origTargetDirs.Contains($rel) -and @(Get-ChildItem -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+                            Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($origTargetCfgStage) -and (Test-Path -LiteralPath $origTargetCfgStage -PathType Container)) {
+                        $cfgRootFull = [System.IO.Path]::GetFullPath($origTargetCfgStage).TrimEnd('\', '/')
+                        $cfgPrefixLen = $cfgRootFull.Length + 1
+                        foreach ($cf in @(Get-ChildItem -LiteralPath $origTargetCfgStage -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+                            $rel = [System.IO.Path]::GetFullPath($cf.FullName).Substring($cfgPrefixLen)
+                            $destCfg = Join-Path $targetFolder $rel
+                            $destParent = Split-Path -Parent $destCfg
+                            if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+                            Copy-Item -LiteralPath $cf.FullName -Destination $destCfg -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                } elseif (-not [string]::IsNullOrWhiteSpace($handoffBackup) -and (Test-Path -LiteralPath $handoffBackup -PathType Container)) {
+                    Restore-ModBackup -ModId $GitHubMod.Id -BackupPath $handoffBackup -TargetFolder $targetFolder -ContinueOnLocked
+                }
+            } catch { }
+            throw
         }
-    }
 
-    $deps = if ($null -ne $nomnomArt) { @(Get-ObjectProperty -Object $nomnomArt -Name 'dependencies' -Default @() | Where-Object { $_ }) } else { @() }
-    $incomp = if ($null -ne $nomnomArt) { @(Get-ObjectProperty -Object $nomnomArt -Name 'incompatibilities' -Default @() | Where-Object { $_ }) } else { @() }
-    $metaJson = ConvertTo-NommMetaJson `
-        -Id $NomnomRecord.Id `
-        -FileName $finalFileName `
-        -Version $finalVersion `
-        -Category $(if (Test-IsPreReleaseCategory -Category $finalCategory) { 'preRelease' } else { 'release' }) `
-        -Type $(if ($isAddon) { 'addon' } else { 'plugin' }) `
-        -GameVersion $(if ($null -ne $nomnomArt) { Get-ObjectProperty -Object $nomnomArt -Name 'gameVersion' } else { $null }) `
-        -DownloadUrl $finalUrl `
-        -Hash $finalHash `
-        -Extends $NomnomRecord.Extends `
-        -Dependencies $deps `
-        -Incompatibilities $incomp
-    $metaPath = Join-Path $targetFolder 'meta.json'
-    Write-Utf8NoBom -Path $metaPath -Content $metaJson
+        # 5. Very last step: remove from githubMods and save config
+        $Config.githubMods = @($Config.githubMods | Where-Object { $_.repo -ine $GitHubMod.RepoKey -and $_.name -ine $GitHubMod.Id })
+        Save-Config -Config $Config
 
-    # Remove from githubMods list in config
-    $Config.githubMods = @($Config.githubMods | Where-Object { $_.repo -ine $GitHubMod.RepoKey -and $_.name -ine $GitHubMod.Id })
-    Save-Config -Config $Config
-
-    return [pscustomobject]@{
-        NommId       = $NomnomRecord.Id
-        TargetFolder = $targetFolder
-        Version      = $finalVersion
-        Upgraded     = $upgraded
+        return [pscustomobject]@{
+            NommId       = $NomnomRecord.Id
+            TargetFolder = $targetFolder
+            Version      = $finalVersion
+            Upgraded     = $upgraded
+            KeptDisabled = $isDisabled
+        }
+    } finally {
+        if ($cleanupTmp -and -not [string]::IsNullOrWhiteSpace($tmpFile) -and (Test-Path -LiteralPath $tmpFile)) {
+            Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($origTargetCfgStage) -and (Test-Path -LiteralPath $origTargetCfgStage)) {
+            Remove-Item -LiteralPath $origTargetCfgStage -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -2968,6 +3247,88 @@ function Export-PortableZip {
 # ============================================================================
 # Direct Install from NOMNOM Catalog
 # ============================================================================
+function Find-DisabledModCopy {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [string[]]$ModIds = @(),
+        [string]$RepoKey = '',
+        $Config = $null,
+        $NomnomIndex = $null
+    )
+    $disabledDir = Join-Path $GameDir 'BepInEx\disabledPlugins'
+    if (-not (Test-Path -LiteralPath $disabledDir -PathType Container)) { return $null }
+
+    $idSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($id in @($ModIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+        [void]$idSet.Add($id.Trim())
+    }
+    $repoNorm = ''
+    if (-not [string]::IsNullOrWhiteSpace($RepoKey)) {
+        $ghParsed = ConvertFrom-GitHubUrl -InputUrl $RepoKey
+        $repoNorm = if ($null -ne $ghParsed) { $ghParsed.Key.ToLowerInvariant() } else { $RepoKey.Trim().ToLowerInvariant() }
+    }
+
+    $isMultiModRepo = $false
+    if ($repoNorm -and $null -ne $NomnomIndex) {
+        $byRepo = Get-ObjectProperty -Object $NomnomIndex -Name 'ByRepo'
+        if ($null -ne $byRepo -and $byRepo.ContainsKey($repoNorm)) {
+            if (@($byRepo[$repoNorm]).Count -gt 1) {
+                $isMultiModRepo = $true
+            }
+        }
+    }
+
+    if ($repoNorm -and $null -ne $Config) {
+        $ghMods = @(Get-ObjectProperty -Object $Config -Name 'githubMods' -Default @() | Where-Object { $_ })
+        foreach ($gm in $ghMods) {
+            $gmRepoRaw = [string](Get-ObjectProperty -Object $gm -Name 'repo' -Default '')
+            $gmGh = if (-not [string]::IsNullOrWhiteSpace($gmRepoRaw)) { ConvertFrom-GitHubUrl -InputUrl $gmRepoRaw } else { $null }
+            $gmKey = if ($null -ne $gmGh) { $gmGh.Key.ToLowerInvariant() } else { $gmRepoRaw.Trim().ToLowerInvariant() }
+            if ($gmKey -eq $repoNorm) {
+                $gmName = [string](Get-ObjectProperty -Object $gm -Name 'name' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($gmName)) {
+                    $candDir = Join-Path $disabledDir $gmName
+                    if (Test-Path -LiteralPath $candDir -PathType Container) {
+                        return [pscustomobject]@{ Id = $gmName; FolderName = $gmName; FolderPath = $candDir; MatchedBy = 'repo' }
+                    }
+                }
+            }
+        }
+    }
+
+    $subDirs = @(Get-ChildItem -LiteralPath $disabledDir -Directory -ErrorAction SilentlyContinue)
+    foreach ($sd in $subDirs) {
+        if ($idSet.Contains($sd.Name)) {
+            return [pscustomobject]@{ Id = $sd.Name; FolderName = $sd.Name; FolderPath = $sd.FullName; MatchedBy = 'folder' }
+        }
+        $metaPath = Join-Path $sd.FullName 'meta.json'
+        if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+            try {
+                $meta = Read-JsonFile -Path $metaPath
+                if ($null -ne $meta) {
+                    $metaId = [string](Get-ObjectProperty -Object $meta -Name 'id' -Default '')
+                    if (-not [string]::IsNullOrWhiteSpace($metaId) -and $idSet.Contains($metaId.Trim())) {
+                        return [pscustomobject]@{ Id = $metaId.Trim(); FolderName = $sd.Name; FolderPath = $sd.FullName; MatchedBy = 'metaId' }
+                    }
+                    if ($repoNorm -and -not $isMultiModRepo) {
+                        $art = Get-ObjectProperty -Object $meta -Name 'artifact'
+                        $dlUrl = if ($null -ne $art) { [string](Get-ObjectProperty -Object $art -Name 'downloadUrl' -Default '') } else { '' }
+                        if (-not [string]::IsNullOrWhiteSpace($dlUrl)) {
+                            $dlGh = ConvertFrom-GitHubUrl -InputUrl $dlUrl
+                            if ($null -ne $dlGh -and $dlGh.Key.ToLowerInvariant() -eq $repoNorm) {
+                                $foundId = if (-not [string]::IsNullOrWhiteSpace($metaId)) { $metaId.Trim() } else { $sd.Name }
+                                return [pscustomobject]@{ Id = $foundId; FolderName = $sd.Name; FolderPath = $sd.FullName; MatchedBy = 'metaRepo' }
+                            }
+                        }
+                    }
+                }
+            } catch { }
+        }
+    }
+
+    return $null
+}
+
 function Install-NomnomMod {
     param(
         [Parameter(Mandatory = $true)]$NomnomRecord,
@@ -2977,6 +3338,8 @@ function Install-NomnomMod {
         [string]$DownloadOverridePath = '',
         [int]$MaxBackups = 3,
         $GitHubMetadata = $null,
+        $Config = $null,
+        $NomnomIndex = $null,
         [switch]$SkipProcessCheck
     )
     $art = if ($IncludePrereleases -and $null -ne $NomnomRecord.LatestAny) {
@@ -3010,6 +3373,18 @@ function Install-NomnomMod {
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
     $targetRoot = if ($isAddon) { $addonsDir } else { $pluginsDir }
     $targetFolder = Join-Path $targetRoot $NomnomRecord.Id
+
+    # Block duplicate install if a disabled copy already exists (even when includeDisabledPlugins is off)
+    $recRepoKey = [string](Get-ObjectProperty -Object $NomnomRecord -Name 'RepoKey' -Default '')
+    if ([string]::IsNullOrWhiteSpace($recRepoKey) -and -not [string]::IsNullOrWhiteSpace($artUrl)) {
+        $artGh = ConvertFrom-GitHubUrl -InputUrl $artUrl
+        if ($null -ne $artGh) { $recRepoKey = $artGh.Key }
+    }
+    $disabledHit = Find-DisabledModCopy -GameDir $GameDir -ModIds @([string]$NomnomRecord.Id) -RepoKey $recRepoKey -Config $Config -NomnomIndex $NomnomIndex
+    if ($null -ne $disabledHit) {
+        throw "$($disabledHit.Id) is already installed but disabled. Enable it, then update it."
+    }
+
     if (Test-Path -LiteralPath $targetFolder) {
         Assert-GameNotRunning -Action 'overwriting an installed mod' -SkipProcessCheck:$SkipProcessCheck
     }
@@ -5253,6 +5628,7 @@ function Invoke-UpdateWorkflow {
                 Write-Host ("Migrating '{0}' to NOMM '{1}'..." -f $m.Id, $item.NomnomRecord.Id) -ForegroundColor Magenta
                 $res = Invoke-NommHandoff -GitHubMod $m -NomnomRecord $item.NomnomRecord -GameDir $script:ResolvedGameDir -Config $Config -MaxBackups $Config.maxBackupsPerMod
                 $note = if ($res.Upgraded) { "upgraded to $($res.Version)" } else { "kept newer local version $($res.Version)" }
+                if ([bool](Get-ObjectProperty -Object $res -Name 'KeptDisabled' -Default $false)) { $note = "$note, kept disabled" }
                 Write-Host ("  Done! Handed off to NOMM ({0})." -f $note) -ForegroundColor Green
                 Write-AppLog -Message "Handoff $($m.Id) -> $($res.NommId) ($note)"
             } else {
@@ -5393,6 +5769,11 @@ function Invoke-AddGitHubModWorkflow {
     }
     $asset = $sel.Selected
     $modName = if ($null -ne $existingNomnom) { $existingNomnom.Id } else { $gh.Repo }
+    $disabledHit = Find-DisabledModCopy -GameDir $script:ResolvedGameDir -ModIds @($modName, $gh.Repo) -RepoKey $gh.Key -Config $Config -NomnomIndex $nomnom
+    if ($null -ne $disabledHit) {
+        Write-Host ("{0} is already installed but disabled. Enable it, then update it." -f $disabledHit.Id) -ForegroundColor Yellow
+        return
+    }
     $pluginsDir = Join-Path $script:ResolvedGameDir 'BepInEx\plugins'
     $addonsDir = Join-Path $pluginsDir "$script:BlueprinterId\addons"
     $preTargetFolder = if ($modType -eq 'addon') { Join-Path $addonsDir $modName } else { Join-Path $pluginsDir $modName }
@@ -5663,6 +6044,9 @@ function Invoke-Main {
     Ensure-LocalDirs
     $config = Load-Config
     $state = Load-State
+    foreach ($n in @(Pop-RecoveryNotices)) {
+        Write-Host ("WARNING: {0}" -f $n) -ForegroundColor Yellow
+    }
 
     switch ($Action) {
         'status' {
