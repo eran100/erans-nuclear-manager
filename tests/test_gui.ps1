@@ -263,9 +263,31 @@ try {
     }
 
     Write-Host 'Testing Compatibility Scanner GUI endpoints...' -ForegroundColor Cyan
-    # Seed a synthetic LogOutput.log in mockGame for /api/compat/log-health
+    # Seed Mono.Cecil.dll + a tiny real TestMod.dll with [BepInPlugin] + synthetic LogOutput.log for /api/compat/log-health
+    $realCecilGui = Join-Path (Split-Path -Parent $toolDir) 'BepInEx\core\Mono.Cecil.dll'
+    if (Test-Path -LiteralPath $realCecilGui) {
+        $mockCoreDir = Join-Path $mockGame 'BepInEx\core'
+        New-Item -ItemType Directory -Path $mockCoreDir -Force | Out-Null
+        Copy-Item -LiteralPath $realCecilGui -Destination (Join-Path $mockCoreDir 'Mono.Cecil.dll') -Force
+    }
+    $guiStubDll = Join-Path $tempRoot 'GuiBepStub.dll'
+    Add-Type -OutputAssembly $guiStubDll -OutputType Library -TypeDefinition @"
+using System;
+namespace BepInEx {
+    [AttributeUsage(AttributeTargets.Class)]
+    public class BepInPlugin : Attribute {
+        public BepInPlugin(string guid, string name, string version) {}
+    }
+}
+"@
+    Add-Type -OutputAssembly (Join-Path $modDir 'TestMod.dll') -OutputType Library -ReferencedAssemblies @($guiStubDll) -TypeDefinition @"
+using BepInEx;
+[BepInPlugin("com.test.mod", "TestMod", "1.0.0")]
+public class TestModPlugin { public void Awake() {} }
+"@
+    Start-Sleep -Milliseconds 50
     $fakeLogPath = Join-Path $mockGame 'BepInEx\LogOutput.log'
-    [System.IO.File]::WriteAllText($fakeLogPath, "[Message:   BepInEx] BepInEx 5.4.23.4 - NuclearOption`n[Info   :   BepInEx] Running under Unity v6000.3.28.9373741`n[Error  :   BepInEx] Error loading [TestMod]: System.MissingMethodException: Method not found`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText($fakeLogPath, "[Message:   BepInEx] BepInEx 5.4.23.4 - NuclearOption`n[Info   :   BepInEx] Running under Unity v6000.3.28.9373741`n[Info   :   BepInEx] Loading [TestMod 1.0.0]`n[Error  : TestMod] System.MissingMethodException: Method not found`n  at BepInEx.Bootstrap.Chainloader:Start()`n", $utf8NoBom)
 
     $aiSetRes = Invoke-RestMethod -Uri "$baseUrl/api/settings" -Method Post -Headers $hdr -ContentType 'application/json' -Body '{"aiProvider":"commandcode","aiBaseUrl":"https://api.commandcode.ai/provider/v1","aiModel":"goat-fast","aiApiKey":"cc_gui_secret_123"}' -TimeoutSec 5
     Assert-True ([bool]$aiSetRes.ok) 'POST /api/settings saved AI settings'

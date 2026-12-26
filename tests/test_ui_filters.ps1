@@ -109,11 +109,24 @@ $testJs = @'
   assertEq(filterAndSortMods(installed, uninstalled, { sourceFilter: 'Local' }, null, logHealth, compatCache).map(m => m.id), ['eps'], 'Source=Local filters Local mods');
   assertEq(filterAndSortMods(installed, uninstalled, { stateFilter: 'uninstalled', sourceFilter: 'Unknown' }, null, logHealth, compatCache).map(m => m.id), ['mystery.dll'], 'State=uninstalled + Source=Unknown filters Unknown backup');
 
-  // 4. Needs attention rules
+  // 4. Needs attention rules (including final verdict & excluding minor runtime errors)
   const attnIds = filterAndSortMods(installed, uninstalled, { needsAttention: true }, null, logHealth, compatCache).map(m => m.id);
   // Expected: beta (UPDATE), gamma (NOMM-HANDOFF), alpha (enabled+logHealth), iota (mismatch), kappa (ERROR), zeta (enabled+likely_broken)
   // Excluded: delta (UP-TO-DATE), eps (LOCAL), eta (disabled+log/broken), theta (NO-REPO + caution + customBuild)
   assertEq(attnIds, ['beta', 'gamma', 'alpha', 'iota', 'kappa', 'zeta'], 'Needs attention matches exact rules and excludes disabled log/compat, caution, custom build, local, NO-REPO');
+
+  // 4b. Test 12: Needs attention uses final verdict (corrected likely_compatible excluded) and excludes minor runtime errors
+  const rtLogHealth = {
+    alpha: { result: 'minor', errorCount: 2, hasRuntimeErrors: false },
+    delta: { result: 'startup_failed', errorCount: 1, hasRuntimeErrors: true }
+  };
+  const rtCompatCache = {
+    'zeta|installed': { targetVersion: '2.0.0', originalVerdict: 'likely_broken', verdict: 'likely_compatible' }
+  };
+  const rtAttnIds = filterAndSortMods(installed, uninstalled, { needsAttention: true }, null, rtLogHealth, rtCompatCache).map(m => m.id);
+  assert(!rtAttnIds.includes('alpha'), 'Test 12: minor runtime errors do not trigger Needs attention');
+  assert(rtAttnIds.includes('delta'), 'Test 12: startup_failed triggers Needs attention');
+  assert(!rtAttnIds.includes('zeta'), 'Test 12: Needs attention uses final verdict (corrected likely_compatible excluded)');
 
   // 5. Combined: State + Type + Source + Search + Needs attention
   const combined = filterAndSortMods(installed, uninstalled, {
@@ -164,6 +177,30 @@ $testJs = @'
 
   // 11. Original input array is never mutated
   assertEq(installed.map(m => m.id), origInstalledOrder, 'Original installed mods array order is not mutated');
+
+  // 12. Uninstall confirmation warning rules
+  const WARN_PREFIX = "WARNING: The manager can't download this exact version again. Uninstalling deletes it for good. To keep it, press Cancel and disable it instead.";
+  const msgLocal = buildUninstallConfirmMessage(installed.find(m => m.id === 'eps'), installed);
+  assert(msgLocal.startsWith(WARN_PREFIX) && msgLocal.includes('without creating a backup') && msgLocal.includes('local\\kept-maps\\'), 'Local mod shows non-redownloadable warning + no-backup + kept-maps text');
+
+  const msgCustom = buildUninstallConfirmMessage(installed.find(m => m.id === 'theta'), installed);
+  assert(msgCustom.startsWith(WARN_PREFIX) && msgCustom.includes('1.5.0'), 'Custom build shows warning and installed version');
+
+  const msgMismatch = buildUninstallConfirmMessage(installed.find(m => m.id === 'iota'), installed);
+  assert(msgMismatch.startsWith(WARN_PREFIX) && msgMismatch.includes('1.0.0'), 'Version mismatch shows warning and installed version');
+
+  const browseCustomStub = { id: 'theta', displayName: 'Theta Caution Custom', version: '1.5.0' };
+  const msgFromBrowse = buildUninstallConfirmMessage(browseCustomStub, installed);
+  assert(msgFromBrowse.startsWith(WARN_PREFIX) && msgFromBrowse.includes('1.5.0'), 'Custom build opened from Browse resolves installed record and shows warning');
+
+  const msgNoSource = buildUninstallConfirmMessage({ id: 'orphan', displayName: 'Orphan', source: 'NOMM', repo: '', nomnomVersion: '', installedVersion: '0.4.0' }, []);
+  assert(msgNoSource.startsWith(WARN_PREFIX) && msgNoSource.includes('0.4.0'), 'Mod with no repo and no nomnomVersion shows warning');
+
+  const msgNomm = buildUninstallConfirmMessage(installed.find(m => m.id === 'alpha'), installed);
+  assert(!msgNomm.includes('WARNING:'), 'Normal NOMM mod does not show warning');
+
+  const msgGh = buildUninstallConfirmMessage(installed.find(m => m.id === 'beta'), installed);
+  assert(!msgGh.includes('WARNING:'), 'Normal GitHub mod does not show warning');
 
   document.getElementById('test-results').textContent = JSON.stringify(results);
 })();

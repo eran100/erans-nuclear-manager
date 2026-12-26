@@ -6,7 +6,7 @@ A lightweight, zero-dependency Windows PowerShell mod manager and GitHub auto-up
 
 1. **Tracks GitHub-only mods** that are not on NOMM/NOMNOM yet, keeps them updated, and automatically migrates them into NOMM's folder + `meta.json` once they appear on NOMNOM (without downgrading if your GitHub version is already newer).
 2. **Manages NOMM-installed mods** (enabled plugins, Blueprinter addons, disabled plugins, and local mods), checks GitHub Releases for newer versions, previews changes, backs up the old version, installs updates, and keeps `meta.json` in sync.
-3. **Compatibility scanner & mod packs:** Read-only Harmony/IL/Unity bundle compatibility scanner, mod pack export/import, and portable zip export.
+3. **Compatibility scanner & mod packs:** Read-only Harmony/IL/Unity bundle compatibility scanner that checks both `BepInEx\LogOutput.log` and `Player.log` (remembering real game runs in `local\runtime_health.json` so what actually happened in the game takes priority over static guesses), mod pack export/import, and portable zip export.
 
 ## How to install & run
 
@@ -15,7 +15,7 @@ A lightweight, zero-dependency Windows PowerShell mod manager and GitHub auto-up
 
 ## GUI features
 
-- KPI summary cards, combinable dropdown filters (`State` including uninstalled backups, `Type`, `Source`), `Needs attention` toggle, search, and clickable column sorting (with version-aware sorting)
+- KPI summary cards, combinable dropdown filters (`State` including `Old backups (not installed)`, `Type`, `Source`), `Needs attention` toggle, search, and clickable column sorting (with version-aware sorting)
 - Selective or bulk update/migration checkboxes
 - **+ Add GitHub Mod** modal (paste URL, preview latest release, recommended asset highlight)
 - Per-mod **Pin / Pre-release / Rollback / Remove** actions

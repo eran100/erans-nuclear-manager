@@ -11,6 +11,11 @@ $script:CompatAssemblyIndexCache = @{
     Key   = ''
     Value = $null
 }
+$script:CompatDllIdentityCache = @{}
+$script:CompatLogHealthCache = @{
+    Key   = ''
+    Value = $null
+}
 
 function Read-TextFileShared {
     param(
@@ -21,7 +26,8 @@ function Read-TextFileShared {
     $fs = $null
     $sr = $null
     try {
-        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = [System.IO.FileStream]::new($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
         if ($fs.Length -gt $MaxBytes) {
             # Read head (first 16KB for header/version) + tail (last MaxBytes - 16KB for recent errors)
             $headLen = [Math]::Min(16384, [int]$fs.Length)
@@ -144,175 +150,969 @@ function Get-GameEnvironmentProfile {
     }
 }
 
-function Get-InstalledModLogHealth {
-    param(
-        [Parameter(Mandatory = $true)][string]$GameDir,
-        [object[]]$InstalledMods = @()
-    )
+function Get-DefaultPlayerLogPath {
+    if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { return '' }
+    return (Join-Path $env:USERPROFILE 'AppData\LocalLow\Shockfront\NuclearOption\Player.log')
+}
 
-    $result = @{}
-    $logPath = Join-Path $GameDir 'BepInEx\LogOutput.log'
-    $raw = Read-TextFileShared -Path $logPath -MaxBytes 2097152
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-        return $result
+function Get-DllIdentityInfo {
+    param(
+        [Parameter(Mandatory = $true)][string]$DllPath,
+        [string]$MonoCecilPath = ''
+    )
+    if (-not (Test-Path -LiteralPath $DllPath -PathType Leaf)) { return $null }
+    $fi = Get-Item -LiteralPath $DllPath -ErrorAction SilentlyContinue
+    if ($null -eq $fi) { return $null }
+
+    $cacheKey = "$($fi.FullName)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)"
+    if ($script:CompatDllIdentityCache.ContainsKey($cacheKey)) {
+        return $script:CompatDllIdentityCache[$cacheKey]
     }
 
-    # Build lookup tokens per installed mod (id, last dot-segment, display name, DLL stems)
-    $modMatchers = New-Object 'System.Collections.Generic.List[object]'
+    $cecilOk = $script:CompatMonoCecilLoaded
+    if (-not $cecilOk -and -not [string]::IsNullOrWhiteSpace($MonoCecilPath)) {
+        $cecilOk = Ensure-MonoCecilLoaded -MonoCecilPath $MonoCecilPath
+    }
+    if (-not $cecilOk) {
+        return [pscustomobject]@{
+            loaded            = $false
+            path              = $fi.FullName
+            fileName          = $fi.Name
+            size              = [long]$fi.Length
+            lastWriteUtcTicks = [long]$fi.LastWriteTimeUtc.Ticks
+            assemblyName      = ''
+            mvid              = ''
+            plugins           = [object[]]@()
+            types             = [object[]]@()
+        }
+    }
+
+    $holder = $null
+    try {
+        $holder = Read-CecilAssemblyFromFile -DllPath $fi.FullName
+        $asm = $holder.Assembly
+        $mainMod = $asm.MainModule
+        $asmName = [string]$asm.Name.Name
+        $mvid = $mainMod.Mvid.ToString('N').ToLowerInvariant()
+
+        $plugins = New-Object 'System.Collections.Generic.List[object]'
+        $types = New-Object 'System.Collections.Generic.List[string]'
+        $typeSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+
+        $queue = New-Object 'System.Collections.Generic.Queue[object]'
+        foreach ($t in $mainMod.Types) { $queue.Enqueue($t) }
+        while ($queue.Count -gt 0) {
+            $t = $queue.Dequeue()
+            $fn = ([string]$t.FullName).Replace('/', '+')
+            if (-not [string]::IsNullOrWhiteSpace($fn) -and
+                -not $fn.StartsWith('<', [System.StringComparison]::Ordinal) -and
+                -not $fn.StartsWith('System.', [System.StringComparison]::Ordinal) -and
+                -not $fn.StartsWith('Microsoft.', [System.StringComparison]::Ordinal)) {
+                if ($typeSeen.Add($fn)) {
+                    $types.Add($fn)
+                }
+            }
+            if ($t.HasCustomAttributes) {
+                foreach ($attr in $t.CustomAttributes) {
+                    if ($attr.AttributeType.Name -eq 'BepInPlugin' -and $attr.ConstructorArguments.Count -ge 3) {
+                        $pGuid = [string]$attr.ConstructorArguments[0].Value
+                        $pName = [string]$attr.ConstructorArguments[1].Value
+                        $pVer  = [string]$attr.ConstructorArguments[2].Value
+                        if (-not [string]::IsNullOrWhiteSpace($pName)) {
+                            $plugins.Add([pscustomobject]@{
+                                guid    = $pGuid
+                                name    = $pName
+                                version = $pVer
+                            })
+                        }
+                    }
+                }
+            }
+            if ($t.HasNestedTypes) {
+                foreach ($nt in $t.NestedTypes) { $queue.Enqueue($nt) }
+            }
+        }
+
+        $info = [pscustomobject]@{
+            loaded            = $true
+            path              = $fi.FullName
+            fileName          = $fi.Name
+            size              = [long]$fi.Length
+            lastWriteUtcTicks = [long]$fi.LastWriteTimeUtc.Ticks
+            assemblyName      = $asmName
+            mvid              = $mvid
+            plugins           = [object[]]@($plugins.ToArray())
+            types             = [object[]]@($types.ToArray())
+        }
+        $script:CompatDllIdentityCache[$cacheKey] = $info
+        return $info
+    } catch {
+        return [pscustomobject]@{
+            loaded            = $false
+            path              = $fi.FullName
+            fileName          = $fi.Name
+            size              = [long]$fi.Length
+            lastWriteUtcTicks = [long]$fi.LastWriteTimeUtc.Ticks
+            assemblyName      = ''
+            mvid              = ''
+            plugins           = [object[]]@()
+            types             = [object[]]@()
+        }
+    } finally {
+        if ($null -ne $holder) {
+            if ($null -ne $holder.Assembly) { $holder.Assembly.Dispose() }
+            if ($null -ne $holder.Stream) { $holder.Stream.Dispose() }
+        }
+    }
+}
+
+function Get-ModIdentitySnapshot {
+    param(
+        [Parameter(Mandatory = $true)]$Mod,
+        [string]$MonoCecilPath = '',
+        [string[]]$ExcludedSubdirs = @()
+    )
+    $id = [string](Get-ObjectProperty -Object $Mod -Name 'Id' -Default '')
+    $folder = [string](Get-ObjectProperty -Object $Mod -Name 'FolderPath' -Default '')
+    $ver = [string](Get-ObjectProperty -Object $Mod -Name 'Version' -Default '')
+    if ([string]::IsNullOrWhiteSpace($ver)) {
+        $ver = [string](Get-ObjectProperty -Object $Mod -Name 'InstalledVersion' -Default '')
+    }
+    $isEnabled = Test-ModIsEnabled $Mod
+    $dllList = New-Object 'System.Collections.Generic.List[object]'
+    $nobpList = New-Object 'System.Collections.Generic.List[object]'
+    $mvidSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $isLeaf = $false
+
+    if (-not [string]::IsNullOrWhiteSpace($folder) -and (Test-Path -LiteralPath $folder)) {
+        $isLeaf = Test-Path -LiteralPath $folder -PathType Leaf
+        $exclPrefixes = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($ex in @($ExcludedSubdirs | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+            $exclPrefixes.Add(($ex.Replace('/', '\').TrimEnd('\') + '\'))
+        }
+        if (-not $isLeaf -and $id -ieq 'com.nikkorap.blueprinter') {
+            $bpAddons = ($folder.Replace('/', '\').TrimEnd('\') + '\addons\')
+            $exclPrefixes.Add($bpAddons)
+        }
+        $files = if ($isLeaf) {
+            @(Get-Item -LiteralPath $folder -ErrorAction SilentlyContinue)
+        } else {
+            @(Get-ChildItem -LiteralPath $folder -Recurse -File -ErrorAction SilentlyContinue)
+        }
+        foreach ($f in @($files | Where-Object { $_ })) {
+            if ($exclPrefixes.Count -gt 0) {
+                $fNorm = $f.FullName.Replace('/', '\')
+                $skipFile = $false
+                foreach ($ep in $exclPrefixes) {
+                    if ($fNorm.StartsWith($ep, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $skipFile = $true; break
+                    }
+                }
+                if ($skipFile) { continue }
+            }
+            $ext = $f.Extension.ToLowerInvariant()
+            if ($ext -eq '.dll') {
+                $di = Get-DllIdentityInfo -DllPath $f.FullName -MonoCecilPath $MonoCecilPath
+                if ($null -ne $di) {
+                    $dllList.Add($di)
+                    if (-not [string]::IsNullOrWhiteSpace($di.mvid)) {
+                        $null = $mvidSet.Add($di.mvid)
+                    }
+                }
+            } elseif ($ext -eq '.nobp') {
+                $nobpList.Add([pscustomobject]@{
+                    path              = $f.FullName
+                    name              = $f.Name
+                    size              = [long]$f.Length
+                    version           = $ver
+                    lastWriteUtcTicks = [long]$f.LastWriteTimeUtc.Ticks
+                })
+            }
+        }
+    }
+
+    $sortedMvids = @($mvidSet | Sort-Object)
+    $sortedNobps = @($nobpList.ToArray() | Sort-Object name, size | ForEach-Object {
+        [pscustomobject]@{
+            name    = $_.name
+            size    = [long]$_.size
+            version = $_.version
+        }
+    })
+
+    return [pscustomobject]@{
+        modId      = $id
+        isEnabled  = [bool]$isEnabled
+        folderPath = $folder
+        isLeaf     = [bool]$isLeaf
+        dlls       = [object[]]@($dllList.ToArray())
+        nobpFiles  = [object[]]@($nobpList.ToArray())
+        dllMvids   = [object[]]@($sortedMvids)
+        nobpIdents = [object[]]@($sortedNobps)
+    }
+}
+
+function Test-RuntimeIdentityMatch {
+    param(
+        $SavedEntry,
+        $ModSnapshot
+    )
+    if ($null -eq $SavedEntry -or $null -eq $ModSnapshot) { return $false }
+    $savedMvids = @(Get-ObjectProperty -Object $SavedEntry -Name 'dllMvids' -Default @() | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object)
+    $curMvids   = @($ModSnapshot.dllMvids | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object)
+
+    if ($curMvids.Count -gt 0 -or $savedMvids.Count -gt 0) {
+        if ($curMvids.Count -ne $savedMvids.Count) { return $false }
+        for ($i = 0; $i -lt $curMvids.Count; $i++) {
+            if ($curMvids[$i] -ine $savedMvids[$i]) { return $false }
+        }
+        return $true
+    }
+
+    $savedNobps = @(Get-ObjectProperty -Object $SavedEntry -Name 'nobpIdents' -Default @() | Where-Object { $_ })
+    $curNobps   = @($ModSnapshot.nobpIdents | Where-Object { $_ })
+    if ($curNobps.Count -eq 0 -or $curNobps.Count -ne $savedNobps.Count) { return $false }
+    for ($i = 0; $i -lt $curNobps.Count; $i++) {
+        $sn = [string](Get-ObjectProperty -Object $savedNobps[$i] -Name 'name' -Default '')
+        $ss = [long](Get-ObjectProperty -Object $savedNobps[$i] -Name 'size' -Default -1)
+        $sv = [string](Get-ObjectProperty -Object $savedNobps[$i] -Name 'version' -Default '')
+        if ($curNobps[$i].name -ine $sn -or [long]$curNobps[$i].size -ne $ss -or $curNobps[$i].version -ine $sv) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Get-RuntimeHealthStorePath {
+    param([Parameter(Mandatory = $true)][string]$ToolDataDir)
+    return (Join-Path $ToolDataDir 'local\runtime_health.json')
+}
+
+function Load-RuntimeHealthStore {
+    param([Parameter(Mandatory = $true)][string]$ToolDataDir)
+    $path = Get-RuntimeHealthStorePath -ToolDataDir $ToolDataDir
+    $obj = Read-JsonFile -Path $path
+    $map = [ordered]@{}
+    # Version 2 excludes nested mod folders (e.g. Blueprinter addons\) from parent snapshots; ignore older v1 entries
+    if ($null -ne $obj -and [int](Get-ObjectProperty -Object $obj -Name 'version' -Default 0) -ge 2) {
+        $entries = Get-ObjectProperty -Object $obj -Name 'entries'
+        if ($null -ne $entries) {
+            foreach ($p in $entries.PSObject.Properties) {
+                $map[$p.Name] = $p.Value
+            }
+        }
+    }
+    return $map
+}
+
+function Save-RuntimeHealthStore {
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolDataDir,
+        [Parameter(Mandatory = $true)]$EntriesMap
+    )
+    $localDir = Join-Path $ToolDataDir 'local'
+    if (-not (Test-Path -LiteralPath $localDir)) {
+        New-Item -ItemType Directory -Path $localDir -Force | Out-Null
+    }
+    $out = [ordered]@{
+        version = 2
+        entries = $EntriesMap
+    }
+    Save-JsonFile -Path (Get-RuntimeHealthStorePath -ToolDataDir $ToolDataDir) -Object $out -Depth 10
+}
+
+function Resolve-PlayerLogFrameModId {
+    param(
+        [Parameter(Mandatory = $true)][string]$FrameLine,
+        [Parameter(Mandatory = $true)]$RanModByMvid,
+        [Parameter(Mandatory = $true)]$RanModByType,
+        [Parameter(Mandatory = $true)]$RxMvid
+    )
+    # 1. Check 32-hex MVID in angle brackets after "in"
+    $mMvid = $RxMvid.Match($FrameLine)
+    if ($mMvid.Success) {
+        $mvidKey = $mMvid.Groups[1].Value.ToLowerInvariant()
+        $found = ''
+        if ($RanModByMvid.TryGetValue($mvidKey, [ref]$found)) {
+            return $found
+        }
+    }
+
+    # 2. Extract exact full type name before the method (for PDB/source-path frames)
+    $atIdx = $FrameLine.IndexOf('at ', [System.StringComparison]::Ordinal)
+    if ($atIdx -lt 0) { return '' }
+    $rest = $FrameLine.Substring($atIdx + 3).TrimStart()
+    if ($rest.Length -eq 0 -or $rest[0] -eq '(') { return '' }
+
+    $parenIdx = $rest.IndexOf(' (', [System.StringComparison]::Ordinal)
+    if ($parenIdx -lt 0) { $parenIdx = $rest.IndexOf('(', [System.StringComparison]::Ordinal) }
+    $sig = if ($parenIdx -gt 0) { $rest.Substring(0, $parenIdx).Trim() } else { $rest.Trim() }
+    if ([string]::IsNullOrWhiteSpace($sig)) { return '' }
+
+    $typeName = ''
+    $colonIdx = $sig.LastIndexOf(':')
+    if ($colonIdx -gt 0) {
+        $typeName = $sig.Substring(0, $colonIdx)
+    } elseif ($sig.EndsWith('..ctor', [System.StringComparison]::Ordinal)) {
+        $typeName = $sig.Substring(0, $sig.Length - 6)
+    } elseif ($sig.EndsWith('..cctor', [System.StringComparison]::Ordinal)) {
+        $typeName = $sig.Substring(0, $sig.Length - 7)
+    } else {
+        $dotIdx = $sig.LastIndexOf('.')
+        if ($dotIdx -gt 0) {
+            $typeName = $sig.Substring(0, $dotIdx)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($typeName)) { return '' }
+
+    $foundByType = ''
+    if ($RanModByType.TryGetValue($typeName, [ref]$foundByType)) {
+        return $foundByType
+    }
+    # Handle generic type instantiation like MyMod.Foo`1[System.String] -> MyMod.Foo`1
+    $brackIdx = $typeName.IndexOf('[')
+    if ($brackIdx -gt 0) {
+        $stripped = $typeName.Substring(0, $brackIdx)
+        if ($RanModByType.TryGetValue($stripped, [ref]$foundByType)) {
+            return $foundByType
+        }
+    }
+    return ''
+}
+
+function Get-RuntimeHealthReport {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [object[]]$InstalledMods = @(),
+        [string]$PlayerLogPath = '',
+        [string]$ToolDataDir = '',
+        [string]$MonoCecilPath = '',
+        $GameProfile = $null,
+        [nullable[bool]]$GameRunningOverride = $null,
+        [switch]$NoCache
+    )
+
+    if ([string]::IsNullOrWhiteSpace($MonoCecilPath)) {
+        $MonoCecilPath = Join-Path $GameDir 'BepInEx\core\Mono.Cecil.dll'
+    }
+    $null = Ensure-MonoCecilLoaded -MonoCecilPath $MonoCecilPath
+
+    $logPath = Join-Path $GameDir 'BepInEx\LogOutput.log'
+    $effectivePlayerLog = if ([string]::IsNullOrWhiteSpace($PlayerLogPath)) { Get-DefaultPlayerLogPath } else { $PlayerLogPath }
+
+    $logExists = $false
+    $logSize = [long]0
+    $logTicks = [long]0
+    $logLastWriteUtc = $null
+    try {
+        if (Test-Path -LiteralPath $logPath -PathType Leaf -ErrorAction Stop) {
+            $lfi = Get-Item -LiteralPath $logPath -ErrorAction Stop
+            if ($null -ne $lfi) {
+                $logExists = $true
+                $logSize = [long]$lfi.Length
+                $logTicks = [long]$lfi.LastWriteTimeUtc.Ticks
+                $logLastWriteUtc = $lfi.LastWriteTimeUtc
+            }
+        }
+    } catch {
+        $logExists = $false
+    }
+
+    $plExists = $false
+    $plSize = [long]0
+    $plTicks = [long]0
+    $plLastWriteUtc = $null
+    $plAccessDenied = $false
+    if (-not [string]::IsNullOrWhiteSpace($effectivePlayerLog)) {
+        try {
+            if (Test-Path -LiteralPath $effectivePlayerLog -PathType Leaf -ErrorAction Stop) {
+                $pfi = Get-Item -LiteralPath $effectivePlayerLog -ErrorAction Stop
+                if ($null -ne $pfi) {
+                    $plExists = $true
+                    $plSize = [long]$pfi.Length
+                    $plTicks = [long]$pfi.LastWriteTimeUtc.Ticks
+                    $plLastWriteUtc = $pfi.LastWriteTimeUtc
+                }
+            }
+        } catch {
+            $plExists = $false
+            $plAccessDenied = $true
+        }
+    }
+
+    $gameRunning = if ($null -ne $GameRunningOverride) {
+        [bool]$GameRunningOverride
+    } else {
+        @(Get-Process -Name 'NuclearOption' -ErrorAction SilentlyContinue).Count -gt 0
+    }
+
+    # Build identity snapshots for all installed mods (each file belongs only to the deepest matching mod folder)
+    $allModDirPrefixes = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($m0 in @($InstalledMods | Where-Object { $_ })) {
+        $f0 = [string](Get-ObjectProperty -Object $m0 -Name 'FolderPath' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($f0) -and (Test-Path -LiteralPath $f0 -PathType Container)) {
+            $allModDirPrefixes.Add(($f0.Replace('/', '\').TrimEnd('\') + '\'))
+        }
+    }
+
+    $snapshotsById = @{}
+    $excludedByModId = @{}
+    $modSigParts = New-Object 'System.Collections.Generic.List[string]'
     foreach ($m in @($InstalledMods | Where-Object { $_ })) {
         $id = [string](Get-ObjectProperty -Object $m -Name 'Id' -Default '')
         if ([string]::IsNullOrWhiteSpace($id)) { continue }
-        $tokens = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        $null = $tokens.Add($id)
-        if ($id.Contains('.')) {
-            $tail = $id.Split('.')[-1]
-            if ($tail.Length -ge 3) { $null = $tokens.Add($tail) }
-        }
-        $disp = [string](Get-ObjectProperty -Object $m -Name 'DisplayName' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($disp) -and $disp.Length -ge 3) {
-            $null = $tokens.Add($disp)
-        }
-        $folder = [string](Get-ObjectProperty -Object $m -Name 'FolderPath' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($folder) -and (Test-Path -LiteralPath $folder)) {
-            $dlls = @(Get-ChildItem -LiteralPath $folder -Filter '*.dll' -File -ErrorAction SilentlyContinue)
-            foreach ($d in $dlls) {
-                if ($d.BaseName.Length -ge 3) { $null = $tokens.Add($d.BaseName) }
-            }
-        }
-        $modMatchers.Add([pscustomobject]@{
-            Id     = $id
-            Tokens = @($tokens)
-        })
-    }
-
-    $lines = $raw -split "`r?`n"
-    $criticalPattern = '(TypeLoadException|MissingMethodException|MissingFieldException|MissingMemberException|HarmonyException|Could not load|FileNotFoundException|MethodAccessException|FieldAccessException)'
-
-    # Pre-compute normalized (alphanumeric-only) tokens for fuzzy matching BepInEx & Blueprinter load lines
-    $normMatchers = New-Object 'System.Collections.Generic.List[object]'
-    foreach ($matcher in $modMatchers) {
-        $nToks = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-        foreach ($tok in $matcher.Tokens) {
-            $nt = ($tok -replace '[^A-Za-z0-9]', '').ToLowerInvariant()
-            if ($nt.Length -ge 4) { $null = $nToks.Add($nt) }
-            # Also add individual meaningful words (len >= 5) from DisplayName/ID
-            foreach ($w in ($tok -split '[^A-Za-z0-9]+')) {
-                if ($w.Length -ge 5 -and $w -notin @('plugin', 'addon', 'nuclear', 'option', 'super', 'custom')) {
-                    $null = $nToks.Add($w.ToLowerInvariant())
+        $mFolder = [string](Get-ObjectProperty -Object $m -Name 'FolderPath' -Default '')
+        $exclList = New-Object 'System.Collections.Generic.List[string]'
+        if (-not [string]::IsNullOrWhiteSpace($mFolder) -and (Test-Path -LiteralPath $mFolder -PathType Container)) {
+            $myPref = $mFolder.Replace('/', '\').TrimEnd('\') + '\'
+            foreach ($otherPref in $allModDirPrefixes) {
+                if ($otherPref.Length -gt $myPref.Length -and $otherPref.StartsWith($myPref, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $exclList.Add($otherPref)
                 }
             }
+            if ($id -ieq 'com.nikkorap.blueprinter') {
+                $exclList.Add(($myPref + 'addons\'))
+            }
         }
-        $normMatchers.Add([pscustomobject]@{ Id = $matcher.Id; Tokens = $matcher.Tokens; NormTokens = @($nToks) })
+        $exclArr = @($exclList.ToArray())
+        $excludedByModId[$id] = $exclArr
+        $snap = Get-ModIdentitySnapshot -Mod $m -MonoCecilPath $MonoCecilPath -ExcludedSubdirs $exclArr
+        $snapshotsById[$id] = $snap
+        $mvidStr = ($snap.dllMvids -join ',')
+        $nobpStr = (@($snap.nobpFiles | ForEach-Object { "$($_.name):$($_.size):$($_.lastWriteUtcTicks)" }) -join ',')
+        $modSigParts.Add("$id|$([int]$snap.isEnabled)|$mvidStr|$nobpStr")
     }
 
-    for ($i = 0; $i -lt $lines.Count; $i++) {
-        $line = $lines[$i]
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $gameFp = ''
+    if ($null -ne $GameProfile) {
+        $gameFp = Get-CompatGameFingerprint -GameProfile $GameProfile
+    } elseif (-not [string]::IsNullOrWhiteSpace($ToolDataDir)) {
+        $gp = Get-GameEnvironmentProfile -GameDir $GameDir
+        $gameFp = Get-CompatGameFingerprint -GameProfile $gp
+    }
 
-        $isLoadLine = ($line -match '^\[Info\s*:\s*BepInEx\]\s+Loading\s+\[([^\]]+)\]') -or
-                      ($line -match '^\[Info\s*:\s*Blueprinter\]\s+\[(?:BundleRegistry|BundleCache)\]\s+(?:Loaded|Cache hit)\s+(.+)$')
-        $isErrorLine = $line -match '^\[(?:Error|Fatal)\s*:\s*([^\]]+)\]'
-        $isCritical  = $line -match $criticalPattern
-        if (-not $isLoadLine -and -not $isErrorLine -and -not $isCritical) { continue }
+    $cacheKey = "$GameDir|$effectivePlayerLog|$ToolDataDir|$gameFp|$logExists|$logSize|$logTicks|$plExists|$plSize|$plTicks|$gameRunning|$($modSigParts -join ';')"
+    if (-not $NoCache -and $script:CompatLogHealthCache.Key -eq $cacheKey -and $null -ne $script:CompatLogHealthCache.Value) {
+        return $script:CompatLogHealthCache.Value
+    }
 
-        if ($isLoadLine) {
-            $loadedName = $Matches[1].Trim()
-            $loadedNorm = ($loadedName -replace '[^A-Za-z0-9]', '').ToLowerInvariant()
-            foreach ($matcher in $normMatchers) {
-                $hit = $false
-                foreach ($tok in $matcher.Tokens) {
-                    if ($tok.Length -ge 4 -and $loadedName.IndexOf($tok, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                        $hit = $true; break
+    # Lookup structures for ENABLED mods only (disabled mods can never claim session evidence)
+    $pluginKeyToInfo = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    $resourceAsmToInfo = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $enabledFolderMatchers = New-Object 'System.Collections.Generic.List[object]'
+    $enabledNobpPathToInfo = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($id in $snapshotsById.Keys) {
+        $snap = $snapshotsById[$id]
+        if (-not $snap.isEnabled) { continue }
+
+        foreach ($dll in @($snap.dlls)) {
+            if (-not $dll.loaded) { continue }
+            if ($logTicks -gt 0 -and $dll.lastWriteUtcTicks -gt $logTicks) { continue }
+            if (-not [string]::IsNullOrWhiteSpace($dll.assemblyName) -and -not $resourceAsmToInfo.ContainsKey($dll.assemblyName)) {
+                $resourceAsmToInfo[$dll.assemblyName] = [pscustomobject]@{ modId = $id; dll = $dll }
+            }
+            foreach ($p in @($dll.plugins)) {
+                $pKey = "$($p.name) $($p.version)"
+                if (-not $pluginKeyToInfo.ContainsKey($pKey)) {
+                    $pluginKeyToInfo[$pKey] = [pscustomobject]@{
+                        modId      = $id
+                        pluginName = $p.name
+                        dll        = $dll
                     }
                 }
-                if (-not $hit) {
-                    foreach ($nt in $matcher.NormTokens) {
-                        if ($loadedNorm.Contains($nt)) { $hit = $true; break }
-                    }
-                }
-                if ($hit) {
-                    if (-not $result.ContainsKey($matcher.Id)) {
-                        $result[$matcher.Id] = [ordered]@{
-                            modId            = $matcher.Id
-                            loadedInLog      = $true
-                            hasRuntimeErrors = $false
-                            errorCount       = 0
-                            criticalCount    = 0
-                            snippets         = (New-Object 'System.Collections.Generic.List[string]')
+            }
+        }
+
+        foreach ($nb in @($snap.nobpFiles)) {
+            if ($logTicks -gt 0 -and $nb.lastWriteUtcTicks -gt $logTicks) { continue }
+            $normNb = $nb.path.Replace('/', '\')
+            if (-not $enabledNobpPathToInfo.ContainsKey($normNb)) {
+                $enabledNobpPathToInfo[$normNb] = [pscustomobject]@{ modId = $id; snap = $snap }
+            }
+        }
+
+        if (-not $snap.isLeaf -and -not [string]::IsNullOrWhiteSpace($snap.folderPath)) {
+            $normDir = $snap.folderPath.Replace('/', '\').TrimEnd('\') + '\'
+            $exclForFm = if ($excludedByModId.ContainsKey($id)) { @($excludedByModId[$id]) } else { @() }
+            $enabledFolderMatchers.Add([pscustomobject]@{
+                modId           = $id
+                dirPrefix       = $normDir
+                excludedSubdirs = $exclForFm
+                snap            = $snap
+            })
+        }
+    }
+    # Sort folder matchers deepest-first so nested mods (e.g. Blueprinter addons\) always win regardless of mod list order
+    $sortedFolderMatchers = @($enabledFolderMatchers | Sort-Object { $_.dirPrefix.Length } -Descending)
+
+    # Active ran-mod tracking for this session
+    $ranMods = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $ranPluginNameToModId = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+    $ranModByMvid = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $ranModByType = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+
+    $registerDllAsRan = {
+        param([string]$mId, $dllObj)
+        if ($null -eq $dllObj -or -not $dllObj.loaded) { return }
+        if (-not [string]::IsNullOrWhiteSpace($dllObj.mvid) -and -not $ranModByMvid.ContainsKey($dllObj.mvid)) {
+            $ranModByMvid[$dllObj.mvid] = $mId
+        }
+        foreach ($tn in @($dllObj.types)) {
+            if (-not $ranModByType.ContainsKey($tn)) {
+                $ranModByType[$tn] = $mId
+            }
+        }
+    }
+
+    $rxLoad = [regex]::new('^\[Info\s*:\s*BepInEx\]\s+Loading\s+\[([^\]]+)\]', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+    $rxBundle = [regex]::new('^\[Info\s*:\s*Blueprinter\]\s+\[BundleRegistry\]\s+Loaded\s+(.+?)\s+from\s+(.+)$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+    $rxLogErr = [regex]::new('^\[(?:Error|Fatal)\s*:\s*([^\]]+)\]\s*(.*)$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+    $rxCrit = [regex]::new('(TypeLoadException|MissingMethodException|MissingFieldException|MissingMemberException|HarmonyException)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+
+    # Track [Error/Fatal : Source] lines in LogOutput.log keyed by exact Source
+    $logErrBySource = @{}
+    $shareMode = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+
+    if ($logExists) {
+        $fs = $null
+        $sr = $null
+        try {
+            $fs = [System.IO.FileStream]::new($logPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $shareMode)
+            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            $curErrRec = $null
+            while ($null -ne ($line = $sr.ReadLine())) {
+                if ($line.Length -eq 0) { $curErrRec = $null; continue }
+                $c0 = $line[0]
+                if ($c0 -eq '[') {
+                    $curErrRec = $null
+                    if ($line.StartsWith('[Info', [System.StringComparison]::Ordinal)) {
+                        if ($line.IndexOf('Loading [', [System.StringComparison]::Ordinal) -ge 0) {
+                            $mL = $rxLoad.Match($line)
+                            if ($mL.Success) {
+                                $inside = $mL.Groups[1].Value.Trim()
+                                $pInfo = $null
+                                if ($pluginKeyToInfo.TryGetValue($inside, [ref]$pInfo)) {
+                                    $null = $ranMods.Add($pInfo.modId)
+                                    $ranPluginNameToModId[$pInfo.pluginName] = $pInfo.modId
+                                    & $registerDllAsRan $pInfo.modId $pInfo.dll
+                                }
+                            }
+                        } elseif ($line.IndexOf('[BundleRegistry] Loaded ', [System.StringComparison]::Ordinal) -ge 0) {
+                            $mB = $rxBundle.Match($line)
+                            if ($mB.Success) {
+                                $place = $mB.Groups[2].Value.Trim()
+                                $matchedModId = ''
+                                $matchedDll = $null
+                                if ($place.StartsWith('resource:', [System.StringComparison]::OrdinalIgnoreCase)) {
+                                    $restRes = $place.Substring(9)
+                                    $cIdx = $restRes.IndexOf(':')
+                                    if ($cIdx -gt 0) {
+                                        $asmKey = $restRes.Substring(0, $cIdx)
+                                        $rInfo = $null
+                                        if ($resourceAsmToInfo.TryGetValue($asmKey, [ref]$rInfo)) {
+                                            $matchedModId = $rInfo.modId
+                                            $matchedDll = $rInfo.dll
+                                        }
+                                    }
+                                } else {
+                                    $normPlace = $place.Replace('/', '\')
+                                    $nbInfo = $null
+                                    if ($enabledNobpPathToInfo.TryGetValue($normPlace, [ref]$nbInfo)) {
+                                        $matchedModId = $nbInfo.modId
+                                    } else {
+                                        foreach ($fm in $sortedFolderMatchers) {
+                                            if ($normPlace.StartsWith($fm.dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                                $inExcluded = $false
+                                                foreach ($exSub in @($fm.excludedSubdirs)) {
+                                                    if ($normPlace.StartsWith($exSub, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                                        $inExcluded = $true; break
+                                                    }
+                                                }
+                                                if ($inExcluded) { continue }
+                                                $fileOk = $true
+                                                if ($logTicks -gt 0 -and (Test-Path -LiteralPath $normPlace -PathType Leaf)) {
+                                                    $pfi2 = Get-Item -LiteralPath $normPlace -ErrorAction SilentlyContinue
+                                                    if ($null -ne $pfi2 -and $pfi2.LastWriteTimeUtc.Ticks -gt $logTicks) { $fileOk = $false }
+                                                }
+                                                if ($fileOk) {
+                                                    $matchedModId = $fm.modId
+                                                    break
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (-not [string]::IsNullOrWhiteSpace($matchedModId)) {
+                                    $null = $ranMods.Add($matchedModId)
+                                    if ($null -ne $matchedDll) {
+                                        & $registerDllAsRan $matchedModId $matchedDll
+                                    } elseif ($snapshotsById.ContainsKey($matchedModId)) {
+                                        foreach ($d in @($snapshotsById[$matchedModId].dlls)) {
+                                            if ($d.loaded -and ($logTicks -le 0 -or $d.lastWriteUtcTicks -le $logTicks)) {
+                                                & $registerDllAsRan $matchedModId $d
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    } else {
-                        $result[$matcher.Id].loadedInLog = $true
+                    } elseif ($line.StartsWith('[Error', [System.StringComparison]::Ordinal) -or $line.StartsWith('[Fatal', [System.StringComparison]::Ordinal)) {
+                        $mE = $rxLogErr.Match($line)
+                        if ($mE.Success) {
+                            $src = $mE.Groups[1].Value.Trim()
+                            if (-not $logErrBySource.ContainsKey($src)) {
+                                $logErrBySource[$src] = [ordered]@{
+                                    errorCount          = 0
+                                    criticalCount       = 0
+                                    startupFailureCount = 0
+                                    snippets            = (New-Object 'System.Collections.Generic.List[string]')
+                                    snippetSet          = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal))
+                                    lastCountedCrit     = $false
+                                    lastCountedStartup  = $false
+                                }
+                            }
+                            $rec = $logErrBySource[$src]
+                            $rec.errorCount++
+                            $rec.lastCountedCrit = $false
+                            $rec.lastCountedStartup = $false
+                            if ($rxCrit.IsMatch($line)) {
+                                $rec.criticalCount++
+                                $rec.lastCountedCrit = $true
+                            }
+                            if ($line.IndexOf('BepInEx.Bootstrap.Chainloader:Start', [System.StringComparison]::Ordinal) -ge 0) {
+                                $rec.startupFailureCount++
+                                $rec.lastCountedStartup = $true
+                            }
+                            $snip = $line.Trim()
+                            if ($snip.Length -gt 260) { $snip = $snip.Substring(0, 260) + '...' }
+                            if ($rec.snippets.Count -lt 5 -and $rec.snippetSet.Add($snip)) {
+                                $rec.snippets.Add($snip)
+                            }
+                            $curErrRec = $rec
+                        }
                     }
+                } elseif ($null -ne $curErrRec -and ($c0 -eq ' ' -or $c0 -eq "`t")) {
+                    if (-not $curErrRec.lastCountedStartup -and $line.IndexOf('BepInEx.Bootstrap.Chainloader:Start', [System.StringComparison]::Ordinal) -ge 0) {
+                        $curErrRec.startupFailureCount++
+                        $curErrRec.lastCountedStartup = $true
+                    }
+                    if (-not $curErrRec.lastCountedCrit -and $rxCrit.IsMatch($line)) {
+                        $curErrRec.criticalCount++
+                        $curErrRec.lastCountedCrit = $true
+                    }
+                } else {
+                    $curErrRec = $null
                 }
             }
-            continue
+        } catch {
+        } finally {
+            if ($null -ne $sr) { $sr.Dispose() }
+            if ($null -ne $fs) { $fs.Dispose() }
         }
+    }
 
-        # Include 1-2 following stack-trace lines for context
-        $block = $line
-        for ($j = 1; $j -le 2; $j++) {
-            if (($i + $j) -lt $lines.Count -and $lines[$i + $j] -match '^\s+(at |--->|System\.)') {
-                $block += "`n" + $lines[$i + $j]
+    # Initialize per-mod session stats for every mod that ran
+    $sessionStats = @{}
+    foreach ($mId in $ranMods) {
+        $sessionStats[$mId] = [ordered]@{
+            errorCount          = 0
+            criticalCount       = 0
+            startupFailureCount = 0
+            firstError          = ''
+            firstErrorLog       = ''
+            snippets            = (New-Object 'System.Collections.Generic.List[object]')
+            snippetSet          = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal))
+        }
+    }
+
+    # Merge LogOutput.log errors ONLY when Source is an exact plugin name that ran
+    foreach ($src in $logErrBySource.Keys) {
+        $targetModId = ''
+        if ($ranPluginNameToModId.TryGetValue($src, [ref]$targetModId)) {
+            $rec = $logErrBySource[$src]
+            $st = $sessionStats[$targetModId]
+            $st.errorCount += $rec.errorCount
+            $st.criticalCount += $rec.criticalCount
+            $st.startupFailureCount += $rec.startupFailureCount
+            foreach ($sn in $rec.snippets) {
+                if ([string]::IsNullOrWhiteSpace($st.firstError)) {
+                    $st.firstError = $sn
+                    $st.firstErrorLog = 'LogOutput.log'
+                }
+                if ($st.snippets.Count -lt 5 -and $st.snippetSet.Add("LogOutput.log|$sn")) {
+                    $st.snippets.Add([pscustomobject]@{ log = 'LogOutput.log'; text = $sn })
+                }
+            }
+        }
+    }
+
+    # Read Player.log (with 5-minute mismatch guard when game is closed)
+    $playerLogChecked = $false
+    $playerLogNote = ''
+    $unassignedCount = 0
+
+    if (-not $plExists) {
+        $playerLogNote = if ($plAccessDenied) { 'Player.log could not be read (access denied)' } else { 'Player.log not found' }
+    } elseif ($logExists -and (-not $gameRunning) -and $null -ne $plLastWriteUtc -and $null -ne $logLastWriteUtc -and ([Math]::Abs(($plLastWriteUtc - $logLastWriteUtc).TotalMinutes) -gt 5.0)) {
+        $playerLogNote = 'Player.log ignored (last written more than 5 minutes apart from LogOutput.log)'
+    } else {
+        $rxExStart = [regex]::new('^([\w.]*Exception)(?::|$)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+        $rxMvid = [regex]::new('\bin\s+<([0-9a-fA-F]{32})>', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+        $rxUnityFrame = [regex]::new('^[A-Za-z_][\w.`+<>]*(?:\.[A-Za-z_][\w.`+<>]*)*:[A-Za-z_.][\w.`+<>]*\([^)]*\)\s*$', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+        $frameCache = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+
+        $inEx = $false
+        $exType = ''
+        $exHeader = ''
+        $exAssignedMod = ''
+        $exIsStartup = $false
+
+        $flushEx = {
+            if (-not $inEx) { return }
+            if (-not [string]::IsNullOrWhiteSpace($exAssignedMod) -and $sessionStats.ContainsKey($exAssignedMod)) {
+                $st = $sessionStats[$exAssignedMod]
+                $st.errorCount++
+                if ($exIsStartup) { $st.startupFailureCount++ }
+                if ($rxCrit.IsMatch($exType)) { $st.criticalCount++ }
+                $snip = $exHeader.Trim()
+                if ($snip.Length -gt 260) { $snip = $snip.Substring(0, 260) + '...' }
+                if ([string]::IsNullOrWhiteSpace($st.firstError)) {
+                    $st.firstError = $snip
+                    $st.firstErrorLog = 'Player.log'
+                }
+                if ($st.snippets.Count -lt 5 -and $st.snippetSet.Add("Player.log|$snip")) {
+                    $st.snippets.Add([pscustomobject]@{ log = 'Player.log'; text = $snip })
+                }
             } else {
-                break
+                $unassignedCount++
             }
+            $inEx = $false
+            $exType = ''
+            $exHeader = ''
+            $exAssignedMod = ''
+            $exIsStartup = $false
         }
 
-        $sourceTag = ''
-        if ($isErrorLine) {
-            $sourceTag = $Matches[1].Trim()
-        }
-
-        foreach ($matcher in $modMatchers) {
-            $matched = $false
-            foreach ($tok in $matcher.Tokens) {
-                if ($sourceTag -eq $tok) {
-                    $matched = $true
-                    break
-                }
-                if ($tok.Length -ge 4 -and $block.IndexOf($tok, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    $matched = $true
-                    break
-                }
-            }
-            if ($matched) {
-                if (-not $result.ContainsKey($matcher.Id)) {
-                    $result[$matcher.Id] = [ordered]@{
-                        modId            = $matcher.Id
-                        loadedInLog      = $false
-                        hasRuntimeErrors = $true
-                        errorCount       = 0
-                        criticalCount    = 0
-                        snippets         = (New-Object 'System.Collections.Generic.List[string]')
+        $pfs = $null
+        $psr = $null
+        try {
+            $pfs = [System.IO.FileStream]::new($effectivePlayerLog, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $shareMode)
+            $psr = [System.IO.StreamReader]::new($pfs, [System.Text.Encoding]::UTF8, $true)
+            while ($null -ne ($line = $psr.ReadLine())) {
+                if ($inEx) {
+                    if ($line.Length -ge 5 -and ($line.StartsWith('  at ', [System.StringComparison]::Ordinal) -or ($line[0] -eq ' ' -and $line.TrimStart().StartsWith('at ', [System.StringComparison]::Ordinal)) -or ($line[0] -eq "`t" -and $line.TrimStart().StartsWith('at ', [System.StringComparison]::Ordinal)))) {
+                        if (-not $exIsStartup -and ($line.IndexOf('BepInEx.Bootstrap.Chainloader:Start', [System.StringComparison]::Ordinal) -ge 0 -or $line.IndexOf('BepInEx.Bootstrap.Chainloader.Start', [System.StringComparison]::Ordinal) -ge 0)) {
+                            $exIsStartup = $true
+                        }
+                        if ([string]::IsNullOrWhiteSpace($exAssignedMod)) {
+                            $cachedMod = ''
+                            if (-not $frameCache.TryGetValue($line, [ref]$cachedMod)) {
+                                $cachedMod = Resolve-PlayerLogFrameModId -FrameLine $line -RanModByMvid $ranModByMvid -RanModByType $ranModByType -RxMvid $rxMvid
+                                $frameCache[$line] = $cachedMod
+                            }
+                            if (-not [string]::IsNullOrWhiteSpace($cachedMod)) {
+                                $exAssignedMod = $cachedMod
+                            }
+                        }
+                        continue
+                    } elseif ($line.Length -ge 5 -and $line[0] -ne ' ' -and $line[0] -ne "`t" -and $line.IndexOf(':') -gt 0 -and $line.IndexOf('(') -gt 0 -and $rxUnityFrame.IsMatch($line)) {
+                        if (-not $exIsStartup -and ($line.IndexOf('BepInEx.Bootstrap.Chainloader:Start', [System.StringComparison]::Ordinal) -ge 0 -or $line.IndexOf('BepInEx.Bootstrap.Chainloader.Start', [System.StringComparison]::Ordinal) -ge 0)) {
+                            $exIsStartup = $true
+                        }
+                        continue
+                    } elseif ($line.StartsWith('Rethrow as ', [System.StringComparison]::Ordinal) -or $line.StartsWith('---', [System.StringComparison]::Ordinal)) {
+                        continue
+                    } else {
+                        . $flushEx
                     }
                 }
-                $entry = $result[$matcher.Id]
-                $entry.hasRuntimeErrors = $true
-                $entry.errorCount++
-                if ($isCritical) { $entry.criticalCount++ }
-                $snippet = $block.Trim()
-                if ($snippet.Length -gt 260) { $snippet = $snippet.Substring(0, 260) + '...' }
-                if ($entry.snippets.Count -lt 5 -and -not $entry.snippets.Contains($snippet)) {
-                    $entry.snippets.Add($snippet)
+
+                if ($line.Length -ge 9 -and $line[0] -ne ' ' -and $line[0] -ne "`t" -and $line.IndexOf('Exception', [System.StringComparison]::Ordinal) -ge 0) {
+                    $mEx = $rxExStart.Match($line)
+                    if ($mEx.Success) {
+                        $inEx = $true
+                        $exType = $mEx.Groups[1].Value
+                        $exHeader = $line
+                        $exAssignedMod = ''
+                        $exIsStartup = $false
+                    }
                 }
+            }
+            . $flushEx
+            $playerLogChecked = $true
+        } catch {
+            $playerLogChecked = $false
+            $playerLogNote = 'Player.log could not be read (locked or inaccessible)'
+        } finally {
+            if ($null -ne $psr) { $psr.Dispose() }
+            if ($null -ne $pfs) { $pfs.Dispose() }
+        }
+    }
+
+    $sessionTimeIso = if ($null -ne $logLastWriteUtc) { $logLastWriteUtc.ToString('o') } else { '' }
+    $byModId = @{}
+
+    foreach ($mId in $sessionStats.Keys) {
+        $st = $sessionStats[$mId]
+        $resKind = if ($st.startupFailureCount -gt 0) {
+            'startup_failed'
+        } elseif ($st.errorCount -ge 5 -or $st.criticalCount -gt 0) {
+            'errors'
+        } elseif ($st.errorCount -ge 1) {
+            'minor'
+        } elseif ($playerLogChecked) {
+            'clean'
+        } else {
+            'unknown'
+        }
+
+        $snap = $snapshotsById[$mId]
+        $snipStrings = @($st.snippets | ForEach-Object { "[$($_.log)] $($_.text)" })
+        $byModId[$mId] = [pscustomobject]@{
+            modId               = $mId
+            ranInSession        = $true
+            fromMemory          = $false
+            loadedInLog         = $true
+            result              = $resKind
+            hasRuntimeErrors    = ($resKind -in @('startup_failed', 'errors'))
+            errorCount          = [int]$st.errorCount
+            criticalCount       = [int]$st.criticalCount
+            startupFailureCount = [int]$st.startupFailureCount
+            firstError          = $st.firstError
+            firstErrorLog       = $st.firstErrorLog
+            snippets            = [object[]]@($snipStrings)
+            snippetItems        = [object[]]@($st.snippets.ToArray())
+            sessionTimeUtc      = $sessionTimeIso
+            playerLogChecked    = [bool]$playerLogChecked
+            playerLogNote       = $playerLogNote
+            gameFingerprint     = $gameFp
+            dllMvids            = [object[]]@($snap.dllMvids)
+            nobpIdents          = [object[]]@($snap.nobpIdents)
+        }
+    }
+
+    # Persist to & merge from local\runtime_health.json when ToolDataDir is provided
+    if (-not [string]::IsNullOrWhiteSpace($ToolDataDir) -and -not [string]::IsNullOrWhiteSpace($gameFp)) {
+        $store = Load-RuntimeHealthStore -ToolDataDir $ToolDataDir
+        $storeDirty = $false
+
+        # Update store for every mod that RAN in this session (newer or equal session replaces old)
+        foreach ($mId in $byModId.Keys) {
+            $cur = $byModId[$mId]
+            $storeKey = $mId.ToLowerInvariant()
+            $shouldWrite = $true
+            if ($store.Contains($storeKey)) {
+                $prev = $store[$storeKey]
+                $prevFp = [string](Get-ObjectProperty -Object $prev -Name 'gameFingerprint' -Default '')
+                $prevTime = [string](Get-ObjectProperty -Object $prev -Name 'sessionTimeUtc' -Default '')
+                if ($prevFp -eq $gameFp -and (Test-RuntimeIdentityMatch -SavedEntry $prev -ModSnapshot $snapshotsById[$mId])) {
+                    if (-not [string]::IsNullOrWhiteSpace($prevTime) -and -not [string]::IsNullOrWhiteSpace($cur.sessionTimeUtc)) {
+                        try {
+                            $dtPrev = [DateTimeOffset]::Parse($prevTime).UtcDateTime
+                            $dtCur  = [DateTimeOffset]::Parse($cur.sessionTimeUtc).UtcDateTime
+                            if ($dtCur -lt $dtPrev) {
+                                $shouldWrite = $false
+                            }
+                        } catch {}
+                    }
+                    # Avoid dirty write if identical record already saved
+                    if ($shouldWrite -and $prevTime -eq $cur.sessionTimeUtc -and
+                        ([string](Get-ObjectProperty -Object $prev -Name 'result' -Default '')) -eq $cur.result -and
+                        ([bool](Get-ObjectProperty -Object $prev -Name 'playerLogChecked' -Default $false)) -eq $cur.playerLogChecked -and
+                        ([int](Get-ObjectProperty -Object $prev -Name 'errorCount' -Default 0)) -eq $cur.errorCount) {
+                        $shouldWrite = $false
+                    }
+                }
+            }
+            if ($shouldWrite) {
+                $store[$storeKey] = [ordered]@{
+                    modId               = $cur.modId
+                    dllMvids            = [object[]]@($cur.dllMvids)
+                    nobpIdents          = [object[]]@($cur.nobpIdents)
+                    gameFingerprint     = $gameFp
+                    sessionTimeUtc      = $cur.sessionTimeUtc
+                    playerLogChecked    = [bool]$cur.playerLogChecked
+                    playerLogNote       = $cur.playerLogNote
+                    result              = $cur.result
+                    errorCount          = [int]$cur.errorCount
+                    criticalCount       = [int]$cur.criticalCount
+                    startupFailureCount = [int]$cur.startupFailureCount
+                    firstError          = $cur.firstError
+                    firstErrorLog       = $cur.firstErrorLog
+                    snippets            = [object[]]@($cur.snippets)
+                    snippetItems        = [object[]]@($cur.snippetItems)
+                }
+                $storeDirty = $true
+            }
+        }
+
+        if ($storeDirty) {
+            try { Save-RuntimeHealthStore -ToolDataDir $ToolDataDir -EntriesMap $store } catch {}
+        }
+
+        # For installed mods that did NOT run in this session, restore remembered result ONLY if exact identity & gameFingerprint match
+        foreach ($mId in $snapshotsById.Keys) {
+            if ($byModId.ContainsKey($mId)) { continue }
+            $storeKey = $mId.ToLowerInvariant()
+            if (-not $store.Contains($storeKey)) { continue }
+            $saved = $store[$storeKey]
+            $savedFp = [string](Get-ObjectProperty -Object $saved -Name 'gameFingerprint' -Default '')
+            if ($savedFp -ne $gameFp) { continue }
+            if (-not (Test-RuntimeIdentityMatch -SavedEntry $saved -ModSnapshot $snapshotsById[$mId])) { continue }
+            $savedRes = [string](Get-ObjectProperty -Object $saved -Name 'result' -Default 'unknown')
+            $savedPlChecked = [bool](Get-ObjectProperty -Object $saved -Name 'playerLogChecked' -Default $false)
+            if ($savedRes -eq 'clean' -and -not $savedPlChecked) { $savedRes = 'unknown' }
+            $byModId[$mId] = [pscustomobject]@{
+                modId               = $mId
+                ranInSession        = $false
+                fromMemory          = $true
+                loadedInLog         = $true
+                result              = $savedRes
+                hasRuntimeErrors    = ($savedRes -in @('startup_failed', 'errors'))
+                errorCount          = [int](Get-ObjectProperty -Object $saved -Name 'errorCount' -Default 0)
+                criticalCount       = [int](Get-ObjectProperty -Object $saved -Name 'criticalCount' -Default 0)
+                startupFailureCount = [int](Get-ObjectProperty -Object $saved -Name 'startupFailureCount' -Default 0)
+                firstError          = [string](Get-ObjectProperty -Object $saved -Name 'firstError' -Default '')
+                firstErrorLog       = [string](Get-ObjectProperty -Object $saved -Name 'firstErrorLog' -Default '')
+                snippets            = [object[]]@(Get-ObjectProperty -Object $saved -Name 'snippets' -Default @())
+                snippetItems        = [object[]]@(Get-ObjectProperty -Object $saved -Name 'snippetItems' -Default @())
+                sessionTimeUtc      = [string](Get-ObjectProperty -Object $saved -Name 'sessionTimeUtc' -Default '')
+                playerLogChecked    = $savedPlChecked
+                playerLogNote       = [string](Get-ObjectProperty -Object $saved -Name 'playerLogNote' -Default '')
+                gameFingerprint     = $savedFp
+                dllMvids            = [object[]]@($snapshotsById[$mId].dllMvids)
+                nobpIdents          = [object[]]@($snapshotsById[$mId].nobpIdents)
             }
         }
     }
 
-    # Convert snippet Lists to plain arrays for clean PS 5.1 JSON serialization
-    $final = @{}
-    foreach ($k in $result.Keys) {
-        $e = $result[$k]
-        $final[$k] = [pscustomobject]@{
-            modId            = $e.modId
-            loadedInLog      = [bool]($e.loadedInLog)
-            hasRuntimeErrors = [bool]$e.hasRuntimeErrors
-            errorCount       = [int]$e.errorCount
-            criticalCount    = [int]$e.criticalCount
-            snippets         = @($e.snippets.ToArray())
-        }
+    $report = [pscustomobject]@{
+        byModId          = $byModId
+        logOutputPresent = [bool]$logExists
+        playerLogChecked = [bool]$playerLogChecked
+        playerLogNote    = $playerLogNote
+        sessionTimeUtc   = $sessionTimeIso
+        unassignedCount  = [int]$unassignedCount
     }
-    return $final
+    $script:CompatLogHealthCache.Key = $cacheKey
+    $script:CompatLogHealthCache.Value = $report
+    return $report
+}
+
+function Get-InstalledModLogHealth {
+    param(
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [object[]]$InstalledMods = @(),
+        [string]$PlayerLogPath = '',
+        [string]$ToolDataDir = '',
+        [string]$MonoCecilPath = '',
+        $GameProfile = $null,
+        [nullable[bool]]$GameRunningOverride = $null,
+        [switch]$NoCache
+    )
+    $rep = Get-RuntimeHealthReport -GameDir $GameDir -InstalledMods $InstalledMods -PlayerLogPath $PlayerLogPath -ToolDataDir $ToolDataDir -MonoCecilPath $MonoCecilPath -GameProfile $GameProfile -GameRunningOverride $GameRunningOverride -NoCache:$NoCache
+    return $rep.byModId
 }
 
 
@@ -370,8 +1170,15 @@ function Ensure-MonoCecilLoaded {
 
 function Read-CecilAssemblyFromFile {
     param([Parameter(Mandatory = $true)][string]$DllPath)
-    $bytes = [System.IO.File]::ReadAllBytes($DllPath)
-    $ms = New-Object System.IO.MemoryStream(,$bytes)
+    $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+    $ms = New-Object System.IO.MemoryStream
+    $fs = [System.IO.FileStream]::new($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+    try {
+        $fs.CopyTo($ms)
+    } finally {
+        $fs.Dispose()
+    }
+    $ms.Position = 0
     $rp = New-Object Mono.Cecil.ReaderParameters
     $rp.ReadSymbols = $false
     $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($ms, $rp)
@@ -742,6 +1549,7 @@ function Invoke-ModBinaryScan {
     $harmonyOverlaps = New-Object 'System.Collections.Generic.List[string]'
     $sameAuthorHarmonyOverlaps = New-Object 'System.Collections.Generic.List[string]'
     $unresolvedReflectionCount = 0
+    $missingCodeInStartupOrHarmony = $false
 
     $modFiles = @()
     if (Test-Path -LiteralPath $ScanDir -PathType Leaf) {
@@ -827,12 +1635,15 @@ function Invoke-ModBinaryScan {
                 $holder = Read-CecilAssemblyFromFile -DllPath $dllPath
                 $modAsm = $holder.Assembly
                 $mainMod = $modAsm.MainModule
+                $dllMissingTypes = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+                $dllMissingMembers = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 
                 # 3a. TypeReferences against indexed game/plugin assemblies
                 foreach ($tr in $mainMod.GetTypeReferences()) {
                     $scopeName = if ($null -ne $tr.Scope) { $tr.Scope.Name } else { '' }
                     if ($scopeName -and $indexedAsmSet.Contains($scopeName)) {
                         if (-not $LiveIndex.types.Contains($tr.FullName)) {
+                            $null = $dllMissingTypes.Add($tr.FullName)
                             $item = "$dllName -> missing type $($tr.FullName) (in $scopeName)"
                             if (-not $missingTypes.Contains($item)) { $missingTypes.Add($item) }
                         }
@@ -849,13 +1660,104 @@ function Invoke-ModBinaryScan {
                         if ($mr -is [Mono.Cecil.MethodReference]) {
                             if ($mr.Name -eq '.ctor' -or $mr.Name -eq '.cctor') { continue }
                             if (-not (Test-MemberInLiveIndex -LiveIndex $LiveIndex -TypeFullName $dt.FullName -MemberKind 'M' -MemberName $mr.Name -ParamCount $mr.Parameters.Count)) {
+                                $null = $dllMissingMembers.Add("M:$($dt.FullName)::$($mr.Name)/$($mr.Parameters.Count)")
                                 $item = "$dllName -> missing method $($dt.FullName)::$($mr.Name)()"
                                 if (-not $missingMembers.Contains($item)) { $missingMembers.Add($item) }
                             }
                         } elseif ($mr -is [Mono.Cecil.FieldReference]) {
                             if (-not (Test-MemberInLiveIndex -LiveIndex $LiveIndex -TypeFullName $dt.FullName -MemberKind 'F' -MemberName $mr.Name)) {
+                                $null = $dllMissingMembers.Add("F:$($dt.FullName)::$($mr.Name)")
                                 $item = "$dllName -> missing field $($dt.FullName)::$($mr.Name)"
                                 if (-not $missingMembers.Contains($item)) { $missingMembers.Add($item) }
+                            }
+                        }
+                    }
+                }
+
+                # 3b-reach. Check if any missing type/member in this DLL is reachable from BepInPlugin startup or Harmony patch methods
+                if (-not $missingCodeInStartupOrHarmony -and ($dllMissingTypes.Count -gt 0 -or $dllMissingMembers.Count -gt 0)) {
+                    $localMethods = @{}
+                    $bfs = New-Object 'System.Collections.Generic.Queue[object]'
+                    $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+                    $allModTypes = New-Object 'System.Collections.Generic.Queue[object]'
+                    foreach ($mt0 in $mainMod.Types) { $allModTypes.Enqueue($mt0) }
+                    $flatTypes = New-Object 'System.Collections.Generic.List[object]'
+                    while ($allModTypes.Count -gt 0) {
+                        $mt = $allModTypes.Dequeue()
+                        $flatTypes.Add($mt)
+                        foreach ($mm in $mt.Methods) {
+                            $localMethods[$mm.FullName] = $mm
+                        }
+                        if ($mt.HasNestedTypes) {
+                            foreach ($nt in $mt.NestedTypes) { $allModTypes.Enqueue($nt) }
+                        }
+                    }
+                    $harmonyMethodAttrs = @('HarmonyPatch', 'HarmonyPrefix', 'HarmonyPostfix', 'HarmonyTranspiler', 'HarmonyFinalizer', 'HarmonyTargetMethod', 'HarmonyTargetMethods', 'HarmonyPrepare', 'HarmonyCleanup')
+                    $harmonyMethodNames = @('Prefix', 'Postfix', 'Transpiler', 'Finalizer', 'Prepare', 'Cleanup', 'TargetMethod', 'TargetMethods')
+                    $startupNames = @('Awake', 'OnEnable', 'Start', '.ctor', '.cctor')
+                    foreach ($mt in $flatTypes) {
+                        $isPlugClass = $false
+                        $isHarmClass = $false
+                        if ($mt.HasCustomAttributes) {
+                            foreach ($ca in $mt.CustomAttributes) {
+                                if ($ca.AttributeType.Name -eq 'BepInPlugin') { $isPlugClass = $true }
+                                elseif ($ca.AttributeType.Name -eq 'HarmonyPatch') { $isHarmClass = $true }
+                            }
+                        }
+                        foreach ($mm in $mt.Methods) {
+                            $isSeed = $false
+                            if ($isPlugClass -and $mm.Name -in $startupNames) {
+                                $isSeed = $true
+                            } elseif ($isHarmClass -and $mm.Name -in $harmonyMethodNames) {
+                                $isSeed = $true
+                            } elseif ($mm.HasCustomAttributes) {
+                                foreach ($ca in $mm.CustomAttributes) {
+                                    if ($ca.AttributeType.Name -in $harmonyMethodAttrs) { $isSeed = $true; break }
+                                }
+                            }
+                            if ($isSeed -and $visited.Add($mm.FullName)) {
+                                $bfs.Enqueue($mm)
+                            }
+                        }
+                    }
+                    while ($bfs.Count -gt 0 -and -not $missingCodeInStartupOrHarmony) {
+                        $curM = $bfs.Dequeue()
+                        if (-not $curM.HasBody) { continue }
+                        foreach ($ins in $curM.Body.Instructions) {
+                            $opObj = $ins.Operand
+                            if ($null -eq $opObj) { continue }
+                            if ($opObj -is [Mono.Cecil.TypeReference]) {
+                                if ($dllMissingTypes.Contains($opObj.FullName)) {
+                                    $missingCodeInStartupOrHarmony = $true; break
+                                }
+                            } elseif ($opObj -is [Mono.Cecil.MethodReference]) {
+                                $dt2 = $opObj.DeclaringType
+                                if ($null -ne $dt2) {
+                                    if ($dllMissingTypes.Contains($dt2.FullName) -or
+                                        $dllMissingMembers.Contains("M:$($dt2.FullName)::$($opObj.Name)/$($opObj.Parameters.Count)")) {
+                                        $missingCodeInStartupOrHarmony = $true; break
+                                    }
+                                }
+                                $opName = $ins.OpCode.Name
+                                if ($opName -eq 'call' -or $opName -eq 'callvirt' -or $opName -eq 'newobj') {
+                                    $ck = $opObj.FullName
+                                    if ($localMethods.ContainsKey($ck) -and $visited.Add($ck)) {
+                                        $bfs.Enqueue($localMethods[$ck])
+                                    } elseif ($opObj -is [Mono.Cecil.GenericInstanceMethod]) {
+                                        $ek = $opObj.ElementMethod.FullName
+                                        if ($localMethods.ContainsKey($ek) -and $visited.Add($ek)) {
+                                            $bfs.Enqueue($localMethods[$ek])
+                                        }
+                                    }
+                                }
+                            } elseif ($opObj -is [Mono.Cecil.FieldReference]) {
+                                $dt2 = $opObj.DeclaringType
+                                if ($null -ne $dt2) {
+                                    if ($dllMissingTypes.Contains($dt2.FullName) -or
+                                        $dllMissingMembers.Contains("F:$($dt2.FullName)::$($opObj.Name)")) {
+                                        $missingCodeInStartupOrHarmony = $true; break
+                                    }
+                                }
                             }
                         }
                     }
@@ -995,10 +1897,11 @@ function Invoke-ModBinaryScan {
         unresolvedReflectionCount = [int]$unresolvedReflectionCount
         unityBundles              = @($ufsInfo.bundles)
         unityMismatches           = @($ufsInfo.mismatches)
-        missingDependencies       = @($missingDependencies.ToArray())
-        incompatibilities         = @($incompatibilities.ToArray())
-        harmonyOverlaps           = @($harmonyOverlaps.ToArray())
-        sameAuthorHarmonyOverlaps = @($sameAuthorHarmonyOverlaps.ToArray())
+        missingDependencies           = @($missingDependencies.ToArray())
+        incompatibilities             = @($incompatibilities.ToArray())
+        harmonyOverlaps               = @($harmonyOverlaps.ToArray())
+        sameAuthorHarmonyOverlaps     = @($sameAuthorHarmonyOverlaps.ToArray())
+        missingCodeInStartupOrHarmony = [bool]$missingCodeInStartupOrHarmony
     }
 }
 
@@ -1129,6 +2032,221 @@ function Get-VerdictRank {
     }
 }
 
+function Resolve-FinalCompatVerdict {
+    param(
+        $Findings = $null,
+        $RuntimeHealth = $null,
+        [string]$OriginalVerdict = 'likely_compatible',
+        [string]$TargetMode = 'installed'
+    )
+
+    $origV = if ($OriginalVerdict -in @('likely_compatible', 'caution', 'likely_broken')) { $OriginalVerdict } else { 'likely_compatible' }
+
+    $missingTypes         = @()
+    $missingMembers       = @()
+    $brokenHarmonyPatches = @()
+    $missingDependencies  = @()
+    $incompatibilities    = @()
+    $hardFailures         = @()
+    $structuralWarnings   = @()
+    $softWarnings         = @()
+    $openIssuesCount      = 0
+    $hasReachField        = $false
+    $missingInStartup     = $false
+
+    if ($null -ne $Findings) {
+        $missingTypes         = @(Get-ObjectProperty -Object $Findings -Name 'missingTypes' -Default @() | Where-Object { $_ })
+        $missingMembers       = @(Get-ObjectProperty -Object $Findings -Name 'missingMembers' -Default @() | Where-Object { $_ })
+        $brokenHarmonyPatches = @(Get-ObjectProperty -Object $Findings -Name 'brokenHarmonyPatches' -Default @() | Where-Object { $_ })
+        $missingDependencies  = @(Get-ObjectProperty -Object $Findings -Name 'missingDependencies' -Default @() | Where-Object { $_ })
+        $incompatibilities    = @(Get-ObjectProperty -Object $Findings -Name 'incompatibilities' -Default @() | Where-Object { $_ })
+        $hardFailures         = @(Get-ObjectProperty -Object $Findings -Name 'hardFailures' -Default @() | Where-Object { $_ })
+        $structuralWarnings   = @(Get-ObjectProperty -Object $Findings -Name 'structuralWarnings' -Default @() | Where-Object { $_ })
+        $softWarnings         = @(Get-ObjectProperty -Object $Findings -Name 'softWarnings' -Default @() | Where-Object { $_ })
+        $openIssuesCount      = [int](Get-ObjectProperty -Object $Findings -Name 'openIssuesCount' -Default 0)
+        if ($Findings -is [System.Collections.IDictionary]) {
+            if ($Findings.Contains('missingCodeInStartupOrHarmony') -and $null -ne $Findings['missingCodeInStartupOrHarmony']) {
+                $hasReachField = $true
+                $missingInStartup = [bool]$Findings['missingCodeInStartupOrHarmony']
+            }
+        } elseif ($null -ne $Findings.PSObject.Properties['missingCodeInStartupOrHarmony'] -and $null -ne $Findings.PSObject.Properties['missingCodeInStartupOrHarmony'].Value) {
+            $hasReachField = $true
+            $missingInStartup = [bool]$Findings.PSObject.Properties['missingCodeInStartupOrHarmony'].Value
+        }
+    }
+
+    # Derive structured flags (also supporting older saved scans that only stored hardFailures strings)
+    $hasDepOrIncomp = ($missingDependencies.Count -gt 0 -or $incompatibilities.Count -gt 0)
+    $hasMissingCode = ($missingTypes.Count -gt 0 -or $missingMembers.Count -gt 0)
+    $hasBrokenHarmony = ($brokenHarmonyPatches.Count -gt 0)
+
+    if (-not $hasReachField -and $hardFailures.Count -gt 0) {
+        foreach ($hf in $hardFailures) {
+            $s = [string]$hf
+            if ($s -match '^Required dependency\b|^Incompatible with enabled mod:') { $hasDepOrIncomp = $true }
+            if ($s -match '-> missing (type|method|field)\b') { $hasMissingCode = $true }
+            if ($s -match '-> broken \[HarmonyPatch\]') { $hasBrokenHarmony = $true }
+        }
+    }
+
+    # Non-installed modes (update / catalog / github): missing code & dependency rules stay as-is;
+    # GitHub reports & AI can give at most caution; installed session never proves anything about a different version.
+    if ($TargetMode -ne 'installed') {
+        $hasHard = $hasDepOrIncomp -or $hasMissingCode -or $hasBrokenHarmony -or (-not $hasReachField -and $hardFailures.Count -gt 0)
+        if ($hasHard) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'likely_broken'
+                reason          = 'Missing game code, broken Harmony patch, or missing dependency detected'
+                ruleApplied     = 'remote_hard_failure'
+            }
+        }
+        if ($structuralWarnings.Count -gt 0) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'caution'
+                reason          = 'Structural compatibility warnings detected'
+                ruleApplied     = 'remote_structural'
+            }
+        }
+        if ($origV -in @('caution', 'likely_broken')) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'caution'
+                reason          = 'Warnings or community reports suggest caution'
+                ruleApplied     = 'remote_caution_cap'
+            }
+        }
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'likely_compatible'
+            reason          = 'All binary, Harmony, and dependency checks passed'
+            ruleApplied     = 'remote_clean'
+        }
+    }
+
+    # Installed mode: extract remembered/current runtime health result
+    $rtRes = ''
+    $rtErrCount = 0
+    if ($null -ne $RuntimeHealth) {
+        $rtRes = [string](Get-ObjectProperty -Object $RuntimeHealth -Name 'result' -Default '')
+        $rtPlChecked = [bool](Get-ObjectProperty -Object $RuntimeHealth -Name 'playerLogChecked' -Default $false)
+        if ($rtRes -eq 'clean' -and -not $rtPlChecked) {
+            $rtRes = 'unknown'
+        }
+        $rtErrCount = [int](Get-ObjectProperty -Object $RuntimeHealth -Name 'errorCount' -Default 0)
+    }
+
+    # Rule 1: startup_failed -> likely_broken
+    if ($rtRes -eq 'startup_failed') {
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'likely_broken'
+            reason          = 'Crashed at startup in your last session with this mod'
+            ruleApplied     = 'rule_1_startup_failed'
+        }
+    }
+
+    # Rule 2: required dependency missing now or enabled mod marked incompatible -> likely_broken
+    if ($hasDepOrIncomp) {
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'likely_broken'
+            reason          = 'Missing a required dependency or incompatible with an enabled mod'
+            ruleApplied     = 'rule_2_dep_or_incompat'
+        }
+    }
+
+    # Rule 3: runtime errors (5+ or critical) -> caution
+    if ($rtRes -eq 'errors') {
+        $errWord = if ($rtErrCount -eq 1) { 'error' } else { 'errors' }
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'caution'
+            reason          = "Started, but logged $rtErrCount $errWord"
+            ruleApplied     = 'rule_3_runtime_errors'
+        }
+    }
+
+    # Rule 4 & Rule 5: clean or minor runtime result
+    if ($rtRes -in @('clean', 'minor')) {
+        if ($hasMissingCode -or $hasBrokenHarmony) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'caution'
+                reason          = 'Started fine, but some features may not work'
+                ruleApplied     = 'rule_4_clean_with_missing_code'
+            }
+        }
+        if ($rtRes -eq 'minor') {
+            $mWord = if ($rtErrCount -eq 1) { 'error' } else { 'errors' }
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'likely_compatible'
+                reason          = "Started, with $rtErrCount minor $mWord"
+                ruleApplied     = 'rule_5_minor'
+            }
+        }
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'likely_compatible'
+            reason          = 'Started and ran without problems'
+            ruleApplied     = 'rule_5_clean'
+        }
+    }
+
+    # No runtime result (not run yet or unknown)
+    # Rule 6: missing code at startup or in Harmony patch, or broken Harmony patch target -> likely_broken
+    if ($hasReachField) {
+        if ($missingInStartup -or $hasBrokenHarmony) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'likely_broken'
+                reason          = 'Not run yet with this version'
+                ruleApplied     = 'rule_6_startup_or_harmony_missing'
+            }
+        }
+    } else {
+        # Older saved scans without missingCodeInStartupOrHarmony: if they have hard failures and no result, keep likely_broken
+        if ($hardFailures.Count -gt 0) {
+            return [pscustomobject]@{
+                originalVerdict = $origV
+                finalVerdict    = 'likely_broken'
+                reason          = 'Not run yet with this version'
+                ruleApplied     = 'rule_6_legacy_hard_failure'
+            }
+        }
+    }
+
+    # Rule 7: missing code only elsewhere -> caution
+    if ($hasMissingCode) {
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'caution'
+            reason          = 'Not run yet with this version; missing game code found outside startup and Harmony patches'
+            ruleApplied     = 'rule_7_non_startup_missing'
+        }
+    }
+
+    # Rule 8: only warnings, GitHub reports, or AI opinion -> at most caution
+    # Open issues are a ceiling (never worse than caution), not a reason to turn likely_compatible into caution.
+    if ($structuralWarnings.Count -gt 0 -or $origV -in @('caution', 'likely_broken')) {
+        return [pscustomobject]@{
+            originalVerdict = $origV
+            finalVerdict    = 'caution'
+            reason          = 'Not run yet with this version; warnings or community reports suggest caution'
+            ruleApplied     = 'rule_8_caution_cap'
+        }
+    }
+
+    return [pscustomobject]@{
+        originalVerdict = $origV
+        finalVerdict    = 'likely_compatible'
+        reason          = 'All binary, Harmony, and dependency checks passed'
+        ruleApplied     = 'rule_8_clean'
+    }
+}
+
 function Resolve-DeterministicCompatVerdict {
     param(
         [Parameter(Mandatory = $true)]$BinaryScan,
@@ -1145,104 +2263,193 @@ function Resolve-DeterministicCompatVerdict {
     $infoNotes = New-Object 'System.Collections.Generic.List[string]'
     $historicalLogErrors = New-Object 'System.Collections.Generic.List[string]'
 
-    foreach ($x in @($BinaryScan.missingTypes))         { if ($x) { $hardFailures.Add($x) } }
-    foreach ($x in @($BinaryScan.missingMembers))       { if ($x) { $hardFailures.Add($x) } }
-    foreach ($x in @($BinaryScan.brokenHarmonyPatches)) { if ($x) { $hardFailures.Add($x) } }
-    foreach ($x in @($BinaryScan.missingDependencies))  { if ($x) { $hardFailures.Add($x) } }
-    foreach ($x in @($BinaryScan.incompatibilities))    { if ($x) { $hardFailures.Add($x) } }
+    $missingTypes         = @($BinaryScan.missingTypes | Where-Object { $_ })
+    $missingMembers       = @($BinaryScan.missingMembers | Where-Object { $_ })
+    $brokenHarmonyPatches = @($BinaryScan.brokenHarmonyPatches | Where-Object { $_ })
+    $missingDependencies  = @($BinaryScan.missingDependencies | Where-Object { $_ })
+    $incompatibilities    = @($BinaryScan.incompatibilities | Where-Object { $_ })
+    $missingInStartup     = [bool](Get-ObjectProperty -Object $BinaryScan -Name 'missingCodeInStartupOrHarmony' -Default $false)
 
-    # LogOutput.log errors: hard failure ONLY when scanning the currently installed files; historical context for pending updates
-    if ($null -ne $LogHealth -and $LogHealth.hasRuntimeErrors) {
-        $snips = @($LogHealth.snippets | Where-Object { $_ })
+    foreach ($x in $missingTypes)         { $hardFailures.Add($x) }
+    foreach ($x in $missingMembers)       { $hardFailures.Add($x) }
+    foreach ($x in $brokenHarmonyPatches) { $hardFailures.Add($x) }
+    foreach ($x in $missingDependencies)  { $hardFailures.Add($x) }
+    foreach ($x in $incompatibilities)    { $hardFailures.Add($x) }
+
+    $skipGitHub = ($ModMeta.ContainsKey('skipGitHubSignals') -and [bool]$ModMeta['skipGitHubSignals'])
+    if ($skipGitHub) {
+        $infoNotes.Add('GitHub information is for a different build')
+    }
+
+    # Normalize runtime health result (supports new result field and legacy test fixtures)
+    $rtResult = ''
+    $rtPlChecked = $false
+    $rtErrCount = 0
+    if ($null -ne $LogHealth) {
+        $rtResult = [string](Get-ObjectProperty -Object $LogHealth -Name 'result' -Default '')
+        $rtPlChecked = [bool](Get-ObjectProperty -Object $LogHealth -Name 'playerLogChecked' -Default $false)
+        $rtErrCount = [int](Get-ObjectProperty -Object $LogHealth -Name 'errorCount' -Default 0)
+        if ([string]::IsNullOrWhiteSpace($rtResult)) {
+            $hasErrLegacy = [bool](Get-ObjectProperty -Object $LogHealth -Name 'hasRuntimeErrors' -Default $false)
+            $critLegacy   = [int](Get-ObjectProperty -Object $LogHealth -Name 'criticalCount' -Default 0)
+            $sfLegacy     = [int](Get-ObjectProperty -Object $LogHealth -Name 'startupFailureCount' -Default 0)
+            if ($sfLegacy -gt 0) { $rtResult = 'startup_failed' }
+            elseif ($hasErrLegacy -or $critLegacy -gt 0 -or $rtErrCount -ge 5) { $rtResult = 'errors' }
+            elseif ($rtErrCount -ge 1) { $rtResult = 'minor' }
+        }
+        if ($rtResult -eq 'clean' -and -not $rtPlChecked) { $rtResult = 'unknown' }
+    }
+
+    $ranCleanOrMinor = ($TargetMode -eq 'installed' -and $rtResult -in @('clean', 'minor'))
+
+    # Runtime log errors: for installed mode record into notes/warnings; for pending updates keep as historical context only
+    if ($null -ne $LogHealth) {
+        $snips = @(Get-ObjectProperty -Object $LogHealth -Name 'snippets' -Default @() | Where-Object { $_ })
         if ($TargetMode -eq 'installed') {
-            if ($LogHealth.criticalCount -gt 0) {
-                $hardFailures.Add("Last game launch logged $($LogHealth.criticalCount) critical exception(s) for this mod: $($snips | Select-Object -First 1)")
-            } else {
-                $structuralWarnings.Add("Last game launch logged $($LogHealth.errorCount) error(s) for this mod: $($snips | Select-Object -First 1)")
+            if ($rtResult -eq 'startup_failed') {
+                $firstErr = [string](Get-ObjectProperty -Object $LogHealth -Name 'firstError' -Default ($snips | Select-Object -First 1))
+                $firstLog = [string](Get-ObjectProperty -Object $LogHealth -Name 'firstErrorLog' -Default '')
+                $logSuffix = if ($firstLog) { " ($firstLog)" } else { '' }
+                $hardFailures.Add("Crashed at startup in your last session$logSuffix`: $firstErr")
+            } elseif ($rtResult -eq 'errors') {
+                $firstErr = [string](Get-ObjectProperty -Object $LogHealth -Name 'firstError' -Default ($snips | Select-Object -First 1))
+                $firstLog = [string](Get-ObjectProperty -Object $LogHealth -Name 'firstErrorLog' -Default '')
+                $logSuffix = if ($firstLog) { " ($firstLog)" } else { '' }
+                $structuralWarnings.Add("Started, but logged $rtErrCount error(s) in your last session$logSuffix`: $firstErr")
+            } elseif ($rtResult -eq 'minor') {
+                $infoNotes.Add("Ran with $rtErrCount minor error(s) in your last session.")
+            } elseif ($rtResult -eq 'clean') {
+                $infoNotes.Add('Started and ran without problems in your last session (both LogOutput.log and Player.log checked).')
+            } elseif ($rtResult -eq 'unknown') {
+                $plNote = [string](Get-ObjectProperty -Object $LogHealth -Name 'playerLogNote' -Default 'Player.log could not be read')
+                $infoNotes.Add("Loaded in LogOutput.log, but runtime health is unknown ($plNote).")
             }
         } else {
             foreach ($s in $snips) { $historicalLogErrors.Add($s) }
         }
     }
 
-    # Structural warnings (floor at caution — unless mod is already installed and loaded cleanly with 0 errors in LogOutput.log)
-    $loadedCleanly = ($TargetMode -eq 'installed' -and $null -ne $LogHealth -and [bool](Get-ObjectProperty -Object $LogHealth -Name 'loadedInLog' -Default $false) -and -not $LogHealth.hasRuntimeErrors)
-    if ($loadedCleanly) {
-        $infoNotes.Add('Verified loaded cleanly with 0 errors in your last BepInEx\LogOutput.log session.')
+    foreach ($x in @($BinaryScan.unityMismatches)) {
+        if ($x) {
+            if ($ranCleanOrMinor) { $infoNotes.Add($x) } else { $structuralWarnings.Add($x) }
+        }
     }
-    foreach ($x in @($BinaryScan.unityMismatches))          { if ($x) { $structuralWarnings.Add($x) } }
-    foreach ($x in @($BinaryScan.missingReflectionTargets)) { if ($x) { $structuralWarnings.Add($x) } }
+    foreach ($x in @($BinaryScan.missingReflectionTargets)) {
+        if ($x) {
+            if ($ranCleanOrMinor) { $infoNotes.Add("Missing reflection target (ran without problems): $x") } else { $structuralWarnings.Add($x) }
+        }
+    }
     foreach ($x in @($BinaryScan.transpilers)) {
         if ($x) {
-            if ($loadedCleanly) { $infoNotes.Add("Uses IL HarmonyTranspiler (loaded cleanly in last session): $x") }
+            if ($ranCleanOrMinor) { $infoNotes.Add("Uses IL HarmonyTranspiler (ran without problems): $x") }
             else { $softWarnings.Add("Uses IL HarmonyTranspiler (may need re-testing after future game patches): $x") }
         }
     }
     foreach ($x in @($BinaryScan.harmonyOverlaps)) {
         if ($x) {
-            if ($loadedCleanly) { $infoNotes.Add("$x (loaded cleanly together in last session)") }
+            if ($ranCleanOrMinor) { $infoNotes.Add("$x (ran together without problems)") }
             else { $structuralWarnings.Add($x) }
         }
     }
     $sameAuth = Get-ObjectProperty -Object $BinaryScan -Name 'sameAuthorHarmonyOverlaps' -Default @()
-    foreach ($x in @($sameAuth))                            { if ($x) { $infoNotes.Add($x) } }
+    foreach ($x in @($sameAuth)) { if ($x) { $infoNotes.Add($x) } }
 
-    # Soft contextual signals (AI weighs these alongside README, GitHub release notes, release date & open issues)
-    # Note: meta.json gameVersion/Blueprinter version can be stale after GitHub updates, so NEVER hard-lock them to caution!
-    $modGameVer = if ($ModMeta.ContainsKey('gameVersion') -and $ModMeta['gameVersion']) { [string]$ModMeta['gameVersion'] } else { '' }
-    $liveGameVer = [string]$GameProfile.gameVersion
-    $mLive = [regex]::Match($liveGameVer, '^([0-9]+)\.([0-9]+)')
-    $mMod  = [regex]::Match($modGameVer, '^([0-9]+)\.([0-9]+)')
-    if ($mLive.Success -and $mMod.Success -and -not $loadedCleanly) {
-        $cmp = Compare-ModVersion -VersionA $modGameVer -VersionB $liveGameVer
-        if ($cmp -lt 0) {
-            $softWarnings.Add("meta.json lists Nuclear Option $modGameVer while your game is $liveGameVer (note: meta.json can be stale after GitHub updates — verify against README and release notes).")
-        }
-    }
-    $bpTargetVer = if ($ModMeta.ContainsKey('blueprinterTargetVersion') -and $ModMeta['blueprinterTargetVersion']) { [string]$ModMeta['blueprinterTargetVersion'] } else { '' }
-    if (-not [string]::IsNullOrWhiteSpace($bpTargetVer) -and -not $loadedCleanly) {
-        if ((Compare-ModVersion -VersionA $bpTargetVer -VersionB '2.2.0') -lt 0) {
-            $softWarnings.Add("meta.json lists Blueprinter $bpTargetVer (Nuclear Option 0.35 uses Blueprinter 2.2.0+; verify against README/release notes in case meta.json is stale).")
-        }
-    }
-    if ($null -ne $GitHubSignals -and $GitHubSignals.releasePredatesGame -and -not $loadedCleanly) {
-        $softWarnings.Add("Latest GitHub release ($($GitHubSignals.releasePublishedUtc)) predates your current NuclearOption.exe update ($($GameProfile.gameExeLastWriteUtc)).")
-    }
-
-    $minAllowed = 'likely_compatible'
-    $verdict = 'likely_compatible'
-    if ($hardFailures.Count -gt 0) {
-        $minAllowed = 'likely_broken'
-        $verdict = 'likely_broken'
-    } elseif ($structuralWarnings.Count -gt 0) {
-        $minAllowed = 'caution'
-        $verdict = 'caution'
-    } elseif ($softWarnings.Count -gt 0) {
-        $minAllowed = 'likely_compatible'
-        $verdict = 'caution'
-    }
-
-    $summary = switch ($verdict) {
-        'likely_broken'     { "Found $($hardFailures.Count) critical compatibility issue(s) against your current Nuclear Option install. Installing or running this version is likely to fail or crash." }
-        'caution'           {
-            if ($structuralWarnings.Count -gt 0) {
-                "No missing game methods detected, but found $($structuralWarnings.Count) structural risk(s) (such as Unity bundle version mismatch, Harmony transpiler, or mod patch overlap). Back up before using."
-            } else {
-                "Binary checks passed cleanly, though the mod metadata or release date is older than your current game update."
+    # Soft contextual signals (skipped when mod ran clean/minor or when GitHub/meta is for a different custom build)
+    if (-not $skipGitHub) {
+        $modGameVer = if ($ModMeta.ContainsKey('gameVersion') -and $ModMeta['gameVersion']) { [string]$ModMeta['gameVersion'] } else { '' }
+        $liveGameVer = [string]$GameProfile.gameVersion
+        $mLive = [regex]::Match($liveGameVer, '^([0-9]+)\.([0-9]+)')
+        $mMod  = [regex]::Match($modGameVer, '^([0-9]+)\.([0-9]+)')
+        if ($mLive.Success -and $mMod.Success) {
+            $cmp = Compare-ModVersion -VersionA $modGameVer -VersionB $liveGameVer
+            if ($cmp -lt 0) {
+                $msg = "meta.json lists Nuclear Option $modGameVer while your game is $liveGameVer (note: meta.json can be stale after GitHub updates)."
+                if ($ranCleanOrMinor) { $infoNotes.Add($msg) } else { $softWarnings.Add($msg) }
             }
         }
-        'likely_compatible' { "All binary, Harmony, Unity bundle, and dependency checks passed against your current Nuclear Option install." }
+        $bpTargetVer = if ($ModMeta.ContainsKey('blueprinterTargetVersion') -and $ModMeta['blueprinterTargetVersion']) { [string]$ModMeta['blueprinterTargetVersion'] } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($bpTargetVer)) {
+            if ((Compare-ModVersion -VersionA $bpTargetVer -VersionB '2.2.0') -lt 0) {
+                $msg = "meta.json lists Blueprinter $bpTargetVer (Nuclear Option 0.35 uses Blueprinter 2.2.0+)."
+                if ($ranCleanOrMinor) { $infoNotes.Add($msg) } else { $softWarnings.Add($msg) }
+            }
+        }
+        if ($null -ne $GitHubSignals -and $GitHubSignals.releasePredatesGame) {
+            $msg = "Latest GitHub release ($($GitHubSignals.releasePublishedUtc)) predates your current NuclearOption.exe update ($($GameProfile.gameExeLastWriteUtc))."
+            if ($ranCleanOrMinor) { $infoNotes.Add($msg) } else { $softWarnings.Add($msg) }
+        }
+    }
+
+    $openIssuesCount = if (-not $skipGitHub -and $null -ne $GitHubSignals) { @($GitHubSignals.openIssues).Count } else { 0 }
+    if ($openIssuesCount -gt 0) {
+        if ($ranCleanOrMinor) {
+            $infoNotes.Add("$openIssuesCount open GitHub issue(s) exist on the repository (mod ran without problems in your last session).")
+        } else {
+            $infoNotes.Add("$openIssuesCount open GitHub issue(s) exist on the repository.")
+        }
+    }
+
+    $findingsObj = [pscustomobject]@{
+        missingTypes                  = [object[]]@($missingTypes)
+        missingMembers                = [object[]]@($missingMembers)
+        brokenHarmonyPatches          = [object[]]@($brokenHarmonyPatches)
+        missingDependencies           = [object[]]@($missingDependencies)
+        incompatibilities             = [object[]]@($incompatibilities)
+        hardFailures                  = [object[]]@($hardFailures.ToArray())
+        structuralWarnings            = [object[]]@($structuralWarnings.ToArray())
+        softWarnings                  = [object[]]@($softWarnings.ToArray())
+        openIssuesCount               = [int]$openIssuesCount
+        missingCodeInStartupOrHarmony = [bool]$missingInStartup
+    }
+
+    $rtForRule = if ($TargetMode -eq 'installed' -and -not [string]::IsNullOrWhiteSpace($rtResult)) {
+        [pscustomobject]@{
+            result           = $rtResult
+            playerLogChecked = $rtPlChecked
+            errorCount       = $rtErrCount
+        }
+    } else { $null }
+
+    $baseOrig = if ($softWarnings.Count -gt 0 -or $structuralWarnings.Count -gt 0) { 'caution' } else { 'likely_compatible' }
+    $resolved = Resolve-FinalCompatVerdict -Findings $findingsObj -RuntimeHealth $rtForRule -OriginalVerdict $baseOrig -TargetMode $TargetMode
+    $verdict = $resolved.finalVerdict
+
+    # Min allowed verdict (for AI floor) and Max allowed verdict (for AI ceiling)
+    $minResolved = Resolve-FinalCompatVerdict -Findings $findingsObj -RuntimeHealth $rtForRule -OriginalVerdict 'likely_compatible' -TargetMode $TargetMode
+    $maxResolved = Resolve-FinalCompatVerdict -Findings $findingsObj -RuntimeHealth $rtForRule -OriginalVerdict 'likely_broken' -TargetMode $TargetMode
+    $minAllowed = $minResolved.finalVerdict
+    $maxAllowed = $maxResolved.finalVerdict
+
+    $summary = if (-not [string]::IsNullOrWhiteSpace($resolved.reason)) {
+        $resolved.reason + '.'
+    } else {
+        switch ($verdict) {
+            'likely_broken'     { "Found $($hardFailures.Count) critical compatibility issue(s) against your current Nuclear Option install." }
+            'caution'           { "Found compatibility warnings that warrant testing before relying on this mod." }
+            'likely_compatible' { "All binary, Harmony, Unity bundle, and dependency checks passed against your current Nuclear Option install." }
+        }
     }
 
     return [pscustomobject]@{
-        verdict             = $verdict
-        minAllowedVerdict   = $minAllowed
-        hardFailures        = [object[]]@($hardFailures.ToArray())
-        structuralWarnings  = [object[]]@($structuralWarnings.ToArray())
-        softWarnings        = [object[]]@($softWarnings.ToArray())
-        infoNotes           = [object[]]@($infoNotes.ToArray())
-        historicalLogErrors = [object[]]@($historicalLogErrors.ToArray())
-        defaultSummary      = $summary
+        verdict                       = $verdict
+        minAllowedVerdict             = $minAllowed
+        maxAllowedVerdict             = $maxAllowed
+        verdictReason                 = $resolved.reason
+        findingsForVerdict            = $findingsObj
+        runtimeHealthForVerdict       = $rtForRule
+        targetMode                    = $TargetMode
+        hardFailures                  = [object[]]@($hardFailures.ToArray())
+        structuralWarnings            = [object[]]@($structuralWarnings.ToArray())
+        softWarnings                  = [object[]]@($softWarnings.ToArray())
+        infoNotes                     = [object[]]@($infoNotes.ToArray())
+        historicalLogErrors           = [object[]]@($historicalLogErrors.ToArray())
+        missingTypes                  = [object[]]@($missingTypes)
+        missingMembers                = [object[]]@($missingMembers)
+        brokenHarmonyPatches          = [object[]]@($brokenHarmonyPatches)
+        missingDependencies           = [object[]]@($missingDependencies)
+        incompatibilities             = [object[]]@($incompatibilities)
+        missingCodeInStartupOrHarmony = [bool]$missingInStartup
+        defaultSummary                = $summary
     }
 }
 
@@ -1362,8 +2569,11 @@ function Invoke-CompatAiAnalysis {
 
     if ($provider -eq 'disabled' -or [string]::IsNullOrWhiteSpace($ApiKey) -or [string]::IsNullOrWhiteSpace($baseUrl)) {
         $note = if ($provider -eq 'disabled') { 'AI analysis disabled in Settings — showing local binary scan results.' } else { 'No AI API key configured — showing local binary scan results.' }
+        $detReason = [string](Get-ObjectProperty -Object $Deterministic -Name 'verdictReason' -Default '')
         return [pscustomobject]@{
             verdict         = $Deterministic.verdict
+            originalVerdict = $Deterministic.verdict
+            verdictReason   = $detReason
             confidence      = if ($Deterministic.hardFailures.Count -gt 0) { 'high' } else { 'medium' }
             summary         = $Deterministic.defaultSummary
             risks           = [object[]]@($fallbackRisks.ToArray())
@@ -1405,13 +2615,13 @@ Respond ONLY with a single valid JSON object with keys:
 - "risks": array of short plain-English strings (empty array if none).
 - "recommendations": array of 1-3 short actionable strings.
 Rules:
-- Never contradict hard binary failures (missing game types/methods, broken Harmony patches, missing required dependencies).
-- If GitHub issues or release notes report breakage on the user's current game version, elevate verdict to "caution" or "likely_broken".
+- The manager enforces strict verdict rules based on what actually happened in the game (runtimeHealth) and binary scan results. Respect deterministic.verdict and deterministic.verdictReason; never choose "likely_broken" when there is no hard binary failure or startup crash.
+- If runtimeHealth.result is "clean" or "minor" and nothing is missing, the mod ran in the user's game without problems — explain that clearly and do NOT mark it broken based on GitHub issues or old metadata.
+- If runtimeHealth.result is "startup_failed", clearly report the startup crash.
 - Unity 2022.3 LTS AssetBundles (.nobp / .bundle) are backward-compatible with Nuclear Option's Unity 6000.3 engine and do NOT by themselves indicate breakage.
 - Do NOT warn that Blueprinter might be missing if gameEnvironment.blueprinterInstalled is true.
-- IMPORTANT: meta.json gameVersion / Blueprinter version is often stale when a mod is updated from GitHub! Always trust the README, GitHub release notes, and releasePublishedUtc date over meta.json when they disagree.
-  * If README or release notes explicitly state support for the user's game version (e.g. 0.35) OR the mod loaded cleanly in LogOutput.log with 0 errors and has zero hard/structural failures, return "likely_compatible".
-  * If the mod targets an older minor game version (e.g. 0.34.x), its GitHub release predates NuclearOption.exe, neither README nor release notes mention support for the current game version (0.35), AND it has NOT loaded cleanly in LogOutput.log, return "caution" (or "likely_broken" if issues confirm breakage).
+- IMPORTANT: meta.json gameVersion / Blueprinter version is often stale when a mod is updated from GitHub! Always trust runtimeHealth, README, GitHub release notes, and releasePublishedUtc date over meta.json when they disagree.
+- Never claim a mod "loaded cleanly with 0 errors" unless runtimeHealth.playerLogChecked is true and runtimeHealth.result is "clean".
 "@
 
     $userJson = ($Payload | ConvertTo-Json -Depth 10 -Compress)
@@ -1492,10 +2702,24 @@ Rules:
                 $aiVerdict = $Deterministic.verdict
             }
 
-            # Enforce severity floor: Final = max(minAllowedVerdict, aiVerdict)
-            $minRank = Get-VerdictRank -Verdict $Deterministic.minAllowedVerdict
-            $aiRank  = Get-VerdictRank -Verdict $aiVerdict
-            $finalVerdict = if ($aiRank -lt $minRank) { $Deterministic.minAllowedVerdict } else { $aiVerdict }
+            # Enforce shared verdict rule (both floor and ceiling)
+            $findingsForRule = Get-ObjectProperty -Object $Deterministic -Name 'findingsForVerdict' -Default $null
+            $rtForRule       = Get-ObjectProperty -Object $Deterministic -Name 'runtimeHealthForVerdict' -Default $null
+            $tModeForRule    = [string](Get-ObjectProperty -Object $Deterministic -Name 'targetMode' -Default 'catalog')
+            $verdictReason   = [string](Get-ObjectProperty -Object $Deterministic -Name 'verdictReason' -Default '')
+            if ($null -ne $findingsForRule) {
+                $finalRes = Resolve-FinalCompatVerdict -Findings $findingsForRule -RuntimeHealth $rtForRule -OriginalVerdict $aiVerdict -TargetMode $tModeForRule
+                $finalVerdict = $finalRes.finalVerdict
+                $verdictReason = $finalRes.reason
+            } else {
+                $minRank = Get-VerdictRank -Verdict $Deterministic.minAllowedVerdict
+                $maxV    = [string](Get-ObjectProperty -Object $Deterministic -Name 'maxAllowedVerdict' -Default 'likely_broken')
+                $maxRank = Get-VerdictRank -Verdict $maxV
+                $aiRank  = Get-VerdictRank -Verdict $aiVerdict
+                if ($aiRank -lt $minRank) { $finalVerdict = $Deterministic.minAllowedVerdict }
+                elseif ($aiRank -gt $maxRank) { $finalVerdict = $maxV }
+                else { $finalVerdict = $aiVerdict }
+            }
 
             $aiConf = [string](Get-ObjectProperty -Object $aiParsed -Name 'confidence' -Default 'medium')
             if ($aiConf -notin @('high', 'medium', 'low')) { $aiConf = 'medium' }
@@ -1505,6 +2729,8 @@ Rules:
 
             return [pscustomobject]@{
                 verdict         = $finalVerdict
+                originalVerdict = $aiVerdict
+                verdictReason   = $verdictReason
                 confidence      = $aiConf
                 summary         = $aiSummary
                 risks           = [object[]]@($aiRisks)
@@ -1518,8 +2744,11 @@ Rules:
         }
     }
 
+    $detReasonErr = [string](Get-ObjectProperty -Object $Deterministic -Name 'verdictReason' -Default '')
     return [pscustomobject]@{
         verdict         = $Deterministic.verdict
+        originalVerdict = $Deterministic.verdict
+        verdictReason   = $detReasonErr
         confidence      = if ($Deterministic.hardFailures.Count -gt 0) { 'high' } else { 'medium' }
         summary         = $Deterministic.defaultSummary
         risks           = [object[]]@($fallbackRisks.ToArray())
@@ -1619,6 +2848,8 @@ function Save-CompatScanResult {
         targetVersion   = $ver
         gameFingerprint = $GameFingerprint
         verdict         = [string]$Report.verdict
+        originalVerdict = [string](Get-ObjectProperty -Object $Report -Name 'originalVerdict' -Default ([string]$Report.verdict))
+        verdictReason   = [string](Get-ObjectProperty -Object $Report -Name 'verdictReason' -Default '')
         scannedAtUtc    = [string]$Report.scannedAtUtc
         report          = $Report
     }
@@ -1632,27 +2863,102 @@ function Save-CompatScanResult {
 function Get-ValidCompatCache {
     param(
         [Parameter(Mandatory = $true)][string]$ToolDataDir,
-        [Parameter(Mandatory = $true)][string]$GameDir
+        [Parameter(Mandatory = $true)][string]$GameDir,
+        [object[]]$InstalledMods = $null,
+        [string]$PlayerLogPath = '',
+        [nullable[bool]]$GameRunningOverride = $null
     )
     $prof = Get-GameEnvironmentProfile -GameDir $GameDir
     $fp = Get-CompatGameFingerprint -GameProfile $prof
     $path = Get-CompatCachePath -ToolDataDir $ToolDataDir
     $rawObj = Read-JsonFile -Path $path
+
+    # Load runtime health (remembered + current logs) so cached verdicts auto-correct with zero scan/AI calls
+    $rtByModId = @{}
+    $playerLogChecked = $false
+    $playerLogNote = ''
+    try {
+        $modsList = $InstalledMods
+        if ($null -eq $modsList) {
+            $cfg = Load-Config
+            $inst = Get-InstalledMods -GameDir $GameDir -Config $cfg
+            $modsList = @($inst.NommMods) + @($inst.GithubMods) + @($inst.LocalMods)
+        }
+        $rtRep = Get-RuntimeHealthReport -GameDir $GameDir -InstalledMods @($modsList) -PlayerLogPath $PlayerLogPath -ToolDataDir $ToolDataDir -MonoCecilPath $prof.monoCecilPath -GameProfile $prof -GameRunningOverride $GameRunningOverride
+        $rtByModId = $rtRep.byModId
+        $playerLogChecked = [bool]$rtRep.playerLogChecked
+        $playerLogNote = [string]$rtRep.playerLogNote
+    } catch {}
+
     $valid = [ordered]@{}
     if ($null -ne $rawObj -and [int](Get-ObjectProperty -Object $rawObj -Name 'version' -Default 0) -eq 4) {
         $entries = Get-ObjectProperty -Object $rawObj -Name 'entries'
         if ($null -ne $entries) {
             foreach ($p in $entries.PSObject.Properties) {
-                $entryFp = [string](Get-ObjectProperty -Object $p.Value -Name 'gameFingerprint' -Default '')
-                if ($entryFp -eq $fp) {
-                    $valid[$p.Name] = $p.Value
+                $val = $p.Value
+                $entryFp = [string](Get-ObjectProperty -Object $val -Name 'gameFingerprint' -Default '')
+                if ($entryFp -ne $fp) { continue }
+
+                $eModId = [string](Get-ObjectProperty -Object $val -Name 'modId' -Default '')
+                $eMode  = [string](Get-ObjectProperty -Object $val -Name 'targetMode' -Default 'catalog')
+                $eVer   = [string](Get-ObjectProperty -Object $val -Name 'targetVersion' -Default '')
+                $eScan  = [string](Get-ObjectProperty -Object $val -Name 'scannedAtUtc' -Default '')
+                $rep    = Get-ObjectProperty -Object $val -Name 'report' -Default $null
+
+                $savedOrig = [string](Get-ObjectProperty -Object $val -Name 'originalVerdict' -Default '')
+                if ([string]::IsNullOrWhiteSpace($savedOrig) -and $null -ne $rep) {
+                    $savedOrig = [string](Get-ObjectProperty -Object $rep -Name 'originalVerdict' -Default '')
+                }
+                if ([string]::IsNullOrWhiteSpace($savedOrig)) {
+                    $savedOrig = [string](Get-ObjectProperty -Object $val -Name 'verdict' -Default 'likely_compatible')
+                }
+
+                $rtHealth = $null
+                if ($eMode -eq 'installed' -and -not [string]::IsNullOrWhiteSpace($eModId)) {
+                    foreach ($rk in $rtByModId.Keys) {
+                        if ($rk -ieq $eModId) { $rtHealth = $rtByModId[$rk]; break }
+                    }
+                }
+
+                $findings = if ($null -ne $rep) { Get-ObjectProperty -Object $rep -Name 'findings' -Default $null } else { $null }
+                $resolved = Resolve-FinalCompatVerdict -Findings $findings -RuntimeHealth $rtHealth -OriginalVerdict $savedOrig -TargetMode $eMode
+                $contradicts = ($resolved.finalVerdict -ne $resolved.originalVerdict)
+
+                $repOut = $null
+                if ($null -ne $rep) {
+                    $repOut = [ordered]@{}
+                    foreach ($rp in $rep.PSObject.Properties) {
+                        $repOut[$rp.Name] = $rp.Value
+                    }
+                    $repOut['originalVerdict']          = $resolved.originalVerdict
+                    $repOut['verdict']                  = $resolved.finalVerdict
+                    $repOut['verdictReason']            = $resolved.reason
+                    $repOut['summaryContradictsVerdict'] = [bool]$contradicts
+                    if ($eMode -eq 'installed') {
+                        $repOut['runtimeHealth'] = $rtHealth
+                    }
+                }
+
+                $valid[$p.Name] = [ordered]@{
+                    modId                    = $eModId
+                    targetMode               = $eMode
+                    targetVersion            = $eVer
+                    gameFingerprint          = $entryFp
+                    originalVerdict          = $resolved.originalVerdict
+                    verdict                  = $resolved.finalVerdict
+                    verdictReason            = $resolved.reason
+                    summaryContradictsVerdict = [bool]$contradicts
+                    scannedAtUtc             = $eScan
+                    report                   = $repOut
                 }
             }
         }
     }
     return [pscustomobject]@{
-        gameFingerprint = $fp
-        entries         = $valid
+        gameFingerprint  = $fp
+        playerLogChecked = $playerLogChecked
+        playerLogNote    = $playerLogNote
+        entries          = $valid
     }
 }
 
@@ -1661,7 +2967,9 @@ function Invoke-ModCompatibilityScan {
         [Parameter(Mandatory = $true)][string]$GameDir,
         [Parameter(Mandatory = $true)][string]$ToolDataDir,
         [Parameter(Mandatory = $true)][hashtable]$Request,
-        [scriptblock]$OnProgress = $null
+        [scriptblock]$OnProgress = $null,
+        [string]$PlayerLogPath = '',
+        [nullable[bool]]$GameRunningOverride = $null
     )
 
     $emit = {
@@ -1686,12 +2994,19 @@ function Invoke-ModCompatibilityScan {
     $gameProfile = Get-GameEnvironmentProfile -GameDir $GameDir
     $installedScan = Get-InstalledMods -GameDir $GameDir -Config $cfg
     $allInstalled = @($installedScan.NommMods) + @($installedScan.GithubMods) + @($installedScan.LocalMods)
-    $logHealthMap = Get-InstalledModLogHealth -GameDir $GameDir -InstalledMods $allInstalled
-    $modLogHealth = if (-not [string]::IsNullOrWhiteSpace($modId) -and $logHealthMap.ContainsKey($modId)) { $logHealthMap[$modId] } else { $null }
+    $rtReport = Get-RuntimeHealthReport -GameDir $GameDir -InstalledMods $allInstalled -PlayerLogPath $PlayerLogPath -ToolDataDir $ToolDataDir -MonoCecilPath $gameProfile.monoCecilPath -GameProfile $gameProfile -GameRunningOverride $GameRunningOverride
+    $modLogHealth = $null
+    if (-not [string]::IsNullOrWhiteSpace($modId)) {
+        foreach ($rk in $rtReport.byModId.Keys) {
+            if ($rk -ieq $modId) { $modLogHealth = $rtReport.byModId[$rk]; break }
+        }
+    }
 
     # Locate installed folder if scanning installed mode
     $scanDir = ''
     $tempScanRoot = ''
+    $isCustomBuild = ($Request.ContainsKey('isCustomBuild') -and [bool]$Request['isCustomBuild'])
+    $hasVersionMismatch = ($Request.ContainsKey('hasVersionMismatch') -and [bool]$Request['hasVersionMismatch'])
     try {
         if ($targetMode -eq 'installed') {
             $instMod = $allInstalled | Where-Object { $_.Id -eq $modId } | Select-Object -First 1
@@ -1699,6 +3014,8 @@ function Invoke-ModCompatibilityScan {
                 throw "Installed mod folder not found for '$modId'."
             }
             $scanDir = $instMod.FolderPath
+            if ([bool](Get-ObjectProperty -Object $instMod -Name 'IsCustomBuild' -Default $false)) { $isCustomBuild = $true }
+            if ([bool](Get-ObjectProperty -Object $instMod -Name 'HasVersionMismatch' -Default $false)) { $hasVersionMismatch = $true }
             if ([string]::IsNullOrWhiteSpace($repo)) {
                 $ghOwner = [string](Get-ObjectProperty -Object $instMod -Name 'GitHubOwner' -Default '')
                 $ghRepo  = [string](Get-ObjectProperty -Object $instMod -Name 'GitHubRepoName' -Default '')
@@ -1783,6 +3100,7 @@ function Invoke-ModCompatibilityScan {
             } catch {}
         }
 
+        $skipGitHubSignals = ($targetMode -eq 'installed' -and ($isCustomBuild -or $hasVersionMismatch))
         $modMeta = @{
             id                       = $modId
             repo                     = $repo
@@ -1791,12 +3109,25 @@ function Invoke-ModCompatibilityScan {
             dependencies             = $reqDeps
             extends                  = $reqExtends
             incompatibilities        = $reqIncomp
+            skipGitHubSignals        = [bool]$skipGitHubSignals
         }
         $binScan = Invoke-ModBinaryScan -ScanDir $scanDir -GameProfile $gameProfile -LiveIndex $liveIndex -ModMeta $modMeta -InstalledMods $allInstalled
 
-        & $emit 'github' 'Checking GitHub release notes & open issues...' 80
-        $ghSignals = Get-ModGitHubSignals -Repo $repo -State $state -Token $ghToken -GameExeLastWriteUtc $gameProfile.gameExeLastWriteUtc
-        Save-State -State $state
+        if ($skipGitHubSignals) {
+            & $emit 'github' 'Skipping official GitHub lookup (custom build / version mismatch)...' 80
+            $ghSignals = [pscustomobject]@{
+                releaseTag          = ''
+                releasePublishedUtc = ''
+                releasePredatesGame = $false
+                releaseNotes        = ''
+                openIssues          = [object[]]@()
+                readmeExcerpt       = ''
+            }
+        } else {
+            & $emit 'github' 'Checking GitHub release notes & open issues...' 80
+            $ghSignals = Get-ModGitHubSignals -Repo $repo -State $state -Token $ghToken -GameExeLastWriteUtc $gameProfile.gameExeLastWriteUtc
+            Save-State -State $state
+        }
 
         $det = Resolve-DeterministicCompatVerdict -BinaryScan $binScan -LogHealth $modLogHealth -GitHubSignals $ghSignals -GameProfile $gameProfile -ModMeta $modMeta -TargetMode $targetMode
 
@@ -1804,12 +3135,14 @@ function Invoke-ModCompatibilityScan {
         $bpMod = $allInstalled | Where-Object { $_.Id -eq 'com.nikkorap.blueprinter' -and (Test-ModIsEnabled $_) } | Select-Object -First 1
         $aiPayload = [ordered]@{
             mod                 = [ordered]@{
-                id            = $modId
-                displayName   = $displayName
-                repo          = $repo
-                targetMode    = $targetMode
-                targetVersion = $targetVersion
-                gameVersion   = $modMeta.gameVersion
+                id                 = $modId
+                displayName        = $displayName
+                repo               = if ($skipGitHubSignals) { '' } else { $repo }
+                targetMode         = $targetMode
+                targetVersion      = $targetVersion
+                gameVersion        = $modMeta.gameVersion
+                isCustomBuild      = [bool]$isCustomBuild
+                hasVersionMismatch = [bool]$hasVersionMismatch
             }
             gameEnvironment     = [ordered]@{
                 gameVersion          = $gameProfile.gameVersion
@@ -1822,14 +3155,18 @@ function Invoke-ModCompatibilityScan {
                     if ([string]::IsNullOrWhiteSpace($bv)) { [string](Get-ObjectProperty -Object $bpMod -Name 'InstalledVersion' -Default '') } else { $bv }
                 } else { '' }
             }
+            runtimeHealth       = if ($targetMode -eq 'installed') { $modLogHealth } else { $null }
             deterministic       = [ordered]@{
-                verdict             = $det.verdict
-                minAllowedVerdict   = $det.minAllowedVerdict
-                hardFailures        = [object[]]@($det.hardFailures)
-                structuralWarnings  = [object[]]@($det.structuralWarnings)
-                softWarnings        = [object[]]@($det.softWarnings)
-                infoNotes           = [object[]]@($det.infoNotes)
-                historicalLogErrors = [object[]]@($det.historicalLogErrors)
+                verdict                       = $det.verdict
+                verdictReason                 = $det.verdictReason
+                minAllowedVerdict             = $det.minAllowedVerdict
+                maxAllowedVerdict             = $det.maxAllowedVerdict
+                missingCodeInStartupOrHarmony = [bool]$det.missingCodeInStartupOrHarmony
+                hardFailures                  = [object[]]@($det.hardFailures)
+                structuralWarnings            = [object[]]@($det.structuralWarnings)
+                softWarnings                  = [object[]]@($det.softWarnings)
+                infoNotes                     = [object[]]@($det.infoNotes)
+                historicalLogErrors           = [object[]]@($det.historicalLogErrors)
             }
             binarySummary       = [ordered]@{
                 monoCecilUsed             = $binScan.monoCecilUsed
@@ -1839,51 +3176,66 @@ function Invoke-ModCompatibilityScan {
                 unresolvedReflectionCount = $binScan.unresolvedReflectionCount
             }
             github              = [ordered]@{
-                releaseTag          = $ghSignals.releaseTag
-                releasePublishedUtc = $ghSignals.releasePublishedUtc
-                releasePredatesGame = $ghSignals.releasePredatesGame
-                releaseNotes        = $ghSignals.releaseNotes
-                openIssues          = [object[]]@($ghSignals.openIssues)
-                readmeExcerpt       = $ghSignals.readmeExcerpt
+                skippedForCustomBuild = [bool]$skipGitHubSignals
+                releaseTag            = $ghSignals.releaseTag
+                releasePublishedUtc   = $ghSignals.releasePublishedUtc
+                releasePredatesGame   = $ghSignals.releasePredatesGame
+                releaseNotes          = $ghSignals.releaseNotes
+                openIssues            = [object[]]@($ghSignals.openIssues)
+                readmeExcerpt         = $ghSignals.readmeExcerpt
             }
         }
 
         $aiResult = Invoke-CompatAiAnalysis -Payload $aiPayload -Deterministic $det -Config $cfg -ApiKey $aiKey
         & $emit 'done' 'Compatibility scan complete.' 100
 
+        $finalOrig = [string](Get-ObjectProperty -Object $aiResult -Name 'originalVerdict' -Default $aiResult.verdict)
+        $finalReason = [string](Get-ObjectProperty -Object $aiResult -Name 'verdictReason' -Default $det.verdictReason)
+        $contradicts = ($aiResult.verdict -ne $finalOrig)
+
         $finalReport = [pscustomobject]@{
-            modId               = $modId
-            displayName         = $displayName
-            targetMode          = $targetMode
-            targetVersion       = $targetVersion
-            scannedAtUtc        = [DateTime]::UtcNow.ToString('o')
-            verdict             = $aiResult.verdict
-            confidence          = $aiResult.confidence
-            summary             = $aiResult.summary
-            risks               = [object[]]@($aiResult.risks)
-            recommendations     = [object[]]@($aiResult.recommendations)
-            aiStatus            = $aiResult.aiStatus
-            aiNote              = $aiResult.aiNote
-            modelUsed           = $aiResult.modelUsed
-            gameProfile         = [pscustomobject]@{
+            modId                    = $modId
+            displayName              = $displayName
+            targetMode               = $targetMode
+            targetVersion            = $targetVersion
+            scannedAtUtc             = [DateTime]::UtcNow.ToString('o')
+            originalVerdict          = $finalOrig
+            verdict                  = $aiResult.verdict
+            verdictReason            = $finalReason
+            summaryContradictsVerdict = [bool]$contradicts
+            runtimeHealth            = if ($targetMode -eq 'installed') { $modLogHealth } else { $null }
+            confidence               = $aiResult.confidence
+            summary                  = $aiResult.summary
+            risks                    = [object[]]@($aiResult.risks)
+            recommendations          = [object[]]@($aiResult.recommendations)
+            aiStatus                 = $aiResult.aiStatus
+            aiNote                   = $aiResult.aiNote
+            modelUsed                = $aiResult.modelUsed
+            gameProfile              = [pscustomobject]@{
                 gameVersion    = $gameProfile.gameVersion
                 unityVersion   = $gameProfile.unityVersion
                 bepInExVersion = $gameProfile.bepInExVersion
                 hasMonoCecil   = $gameProfile.hasMonoCecil
             }
-            findings            = [pscustomobject]@{
-                hardFailures              = [object[]]@($det.hardFailures)
-                structuralWarnings        = [object[]]@($det.structuralWarnings)
-                softWarnings              = [object[]]@($det.softWarnings)
-                infoNotes                 = [object[]]@($det.infoNotes)
-                historicalLogErrors       = [object[]]@($det.historicalLogErrors)
-                dllCount                  = $binScan.dllCount
-                monoCecilUsed             = $binScan.monoCecilUsed
-                cecilNote                 = $binScan.cecilNote
-                unityBundles              = [object[]]@($binScan.unityBundles)
-                unresolvedReflectionCount = $binScan.unresolvedReflectionCount
-                openIssuesCount           = @($ghSignals.openIssues).Count
-                openIssues                = [object[]]@($ghSignals.openIssues)
+            findings                 = [pscustomobject]@{
+                hardFailures                  = [object[]]@($det.hardFailures)
+                structuralWarnings            = [object[]]@($det.structuralWarnings)
+                softWarnings                  = [object[]]@($det.softWarnings)
+                infoNotes                     = [object[]]@($det.infoNotes)
+                historicalLogErrors           = [object[]]@($det.historicalLogErrors)
+                missingTypes                  = [object[]]@($det.missingTypes)
+                missingMembers                = [object[]]@($det.missingMembers)
+                brokenHarmonyPatches          = [object[]]@($det.brokenHarmonyPatches)
+                missingDependencies           = [object[]]@($det.missingDependencies)
+                incompatibilities             = [object[]]@($det.incompatibilities)
+                missingCodeInStartupOrHarmony = [bool]$det.missingCodeInStartupOrHarmony
+                dllCount                      = $binScan.dllCount
+                monoCecilUsed                 = $binScan.monoCecilUsed
+                cecilNote                     = $binScan.cecilNote
+                unityBundles                  = [object[]]@($binScan.unityBundles)
+                unresolvedReflectionCount     = $binScan.unresolvedReflectionCount
+                openIssuesCount               = @($ghSignals.openIssues).Count
+                openIssues                    = [object[]]@($ghSignals.openIssues)
             }
         }
         try {

@@ -19,8 +19,10 @@ How to install / share:
      (Uses built-in Microsoft Edge or Chrome in standalone app mode — zero installs needed.)
 
 GUI features:
-  - KPI summary cards, combinable dropdown filters (State including uninstalled backups, Type, Source),
-    Needs attention toggle, search, and clickable column sorting (with version-aware sorting)
+  - KPI summary cards, combinable dropdown filters (State including Old backups (not installed),
+    Type, Source), Needs attention toggle, search, and clickable column sorting (with version-aware sorting)
+  - Read-only compatibility scanner that checks BepInEx\LogOutput.log and Player.log
+    (remembering real game runs in local\runtime_health.json so real game results count more than guesses)
   - Checkboxes to update/migrate specific mods or everything at once
   - + Add GitHub Mod modal (paste URL, preview latest release, recommended asset highlight)
   - Per-mod Pin / Pre-release / Rollback / Remove actions

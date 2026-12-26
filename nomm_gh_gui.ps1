@@ -1463,24 +1463,31 @@ try {
 
             if ($method -eq 'GET' -and $path -eq '/api/compat/cache') {
                 $dataRoot = if ($savedToolDataDir) { $savedToolDataDir } else { $script:GuiToolDir }
-                $cacheRes = Get-ValidCompatCache -ToolDataDir $dataRoot -GameDir $script:ResolvedGameDir
+                $inst = Get-InstalledMods -GameDir $script:ResolvedGameDir -Config $script:GuiConfig
+                $allInst = @($inst.NommMods) + @($inst.GithubMods) + @($inst.LocalMods)
+                $cacheRes = Get-ValidCompatCache -ToolDataDir $dataRoot -GameDir $script:ResolvedGameDir -InstalledMods $allInst
                 Write-JsonResponse -Response $res -Data ([ordered]@{
-                    ok              = $true
-                    gameFingerprint = $cacheRes.gameFingerprint
-                    entries         = $cacheRes.entries
+                    ok               = $true
+                    gameFingerprint  = $cacheRes.gameFingerprint
+                    playerLogChecked = [bool](Get-ObjectProperty -Object $cacheRes -Name 'playerLogChecked' -Default $false)
+                    playerLogNote    = [string](Get-ObjectProperty -Object $cacheRes -Name 'playerLogNote' -Default '')
+                    entries          = $cacheRes.entries
                 })
                 continue
             }
 
             if ($method -eq 'GET' -and $path -eq '/api/compat/log-health') {
+                $dataRoot = if ($savedToolDataDir) { $savedToolDataDir } else { $script:GuiToolDir }
                 $inst = Get-InstalledMods -GameDir $script:ResolvedGameDir -Config $script:GuiConfig
                 $allInst = @($inst.NommMods) + @($inst.GithubMods) + @($inst.LocalMods)
-                $logPath = Join-Path $script:ResolvedGameDir 'BepInEx\LogOutput.log'
-                $byMod = Get-InstalledModLogHealth -GameDir $script:ResolvedGameDir -InstalledMods $allInst
+                $rtRep = Get-RuntimeHealthReport -GameDir $script:ResolvedGameDir -InstalledMods $allInst -ToolDataDir $dataRoot
                 Write-JsonResponse -Response $res -Data ([ordered]@{
-                    ok         = $true
-                    logPresent = (Test-Path -LiteralPath $logPath)
-                    byModId    = $byMod
+                    ok               = $true
+                    logPresent       = [bool]$rtRep.logOutputPresent
+                    playerLogChecked = [bool]$rtRep.playerLogChecked
+                    playerLogNote    = [string]$rtRep.playerLogNote
+                    sessionTimeUtc   = [string]$rtRep.sessionTimeUtc
+                    byModId          = $rtRep.byModId
                 })
                 continue
             }

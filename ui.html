@@ -1496,7 +1496,7 @@
         <option value="installed">Installed</option>
         <option value="enabled">Enabled</option>
         <option value="disabled">Disabled</option>
-        <option value="uninstalled">Uninstalled (backup saved)</option>
+        <option value="uninstalled">Old backups (not installed)</option>
       </select>
       <select class="sort-select" id="filterType" aria-label="Filter by type">
         <option value="all">All types</option>
@@ -1885,6 +1885,7 @@
     rollbackModId: null,
     detailsToken: 0,
     logHealth: {},
+    logHealthMeta: { playerLogChecked: false, playerLogNote: '', logPresent: false },
     compatCache: {},
     batchCompatAbort: false,
     batchCompatRunning: false,
@@ -2105,6 +2106,11 @@
     if (isFromInstalled) return checkKey('installed', instVer) || checkKey('catalog', instVer) || checkKey('github', instVer) || null;
     return checkKey('catalog', catVer) || checkKey('installed', catVer) || checkKey('github', catVer) || null;
   }
+  function hasActionableRuntimeError(lh) {
+    if (!lh) return false;
+    if (lh.result) return lh.result === 'startup_failed' || lh.result === 'errors';
+    return Boolean(lh.hasRuntimeErrors);
+  }
   function doesModNeedAttention(m, logHealth, compatCache) {
     if (!m) return false;
     if (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF' || m.status === 'ERROR') return true;
@@ -2112,9 +2118,10 @@
     const isEnabled = m.location !== 'disabled';
     if (isEnabled) {
       const lh = logHealth && logHealth[m.id];
-      if (lh && lh.hasRuntimeErrors) return true;
+      if (hasActionableRuntimeError(lh)) return true;
       const compat = getValidCompatEntryFromCache(m, compatCache, true);
-      if (compat && compat.verdict === 'likely_broken') return true;
+      const finalVerdict = compat && (compat.verdict || (compat.report && compat.report.verdict));
+      if (finalVerdict === 'likely_broken') return true;
     }
     return false;
   }
@@ -2257,6 +2264,23 @@
       }
       return tieBreak(a, b);
     });
+  }
+  function buildUninstallConfirmMessage(mod, installedMods) {
+    const idLow = mod && mod.id ? String(mod.id).toLowerCase() : '';
+    const installedList = Array.isArray(installedMods) ? installedMods : [];
+    const rec = (idLow && installedList.find(m => m && m.id && String(m.id).toLowerCase() === idLow)) || mod || {};
+    const dName = getModDisplayName(rec);
+    const ver = String(rec.installedVersion || rec.version || '').trim();
+    const needsWarn = rec.source === 'Local'
+      || Boolean(rec.isCustomBuild)
+      || Boolean(rec.hasVersionMismatch)
+      || (!String(rec.repo || '').trim() && !String(rec.nomnomVersion || '').trim());
+    const tail = `This removes the mod without creating a backup. Any custom maps (maps\\ or *.nomapz) will still be kept in local\\kept-maps\\ and put back automatically if you reinstall this mod.`;
+    if (!needsWarn) {
+      return `Uninstall "${dName}"?\n\n${tail}`;
+    }
+    const verText = ver ? ` (version ${ver})` : '';
+    return `WARNING: The manager can't download this exact version again. Uninstalling deletes it for good. To keep it, press Cancel and disable it instead.\n\nUninstall "${dName}"${verText}?\n\n${tail}`;
   }
   // === MOD_LIST_LOGIC_END ===
 
@@ -2448,7 +2472,7 @@
         }
       } else if (isUninstalled && asArray(state.data.uninstalled).length === 0) {
         const msg = document.createElement('div');
-        msg.textContent = 'No uninstalled mods with a saved backup.';
+        msg.textContent = "No old backups of mods that aren't installed.";
         td.appendChild(msg);
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -2526,7 +2550,7 @@
         // Backup version
         const tdInst = document.createElement('td');
         tdInst.className = 'col-ver';
-        tdInst.textContent = m.version || '-';
+        tdInst.textContent = m.version ? `${m.version} (backup)` : '-';
         tr.appendChild(tdInst);
 
         // NOMNOM / GitHub blank
@@ -2540,11 +2564,11 @@
         tdGh.textContent = '-';
         tr.appendChild(tdGh);
 
-        // Status: Uninstalled + last backup date & count
+        // Status: Old backup + last backup date & count
         const tdStatus = document.createElement('td');
         const stBadge = document.createElement('span');
         stBadge.className = 'badge uninstalled';
-        stBadge.textContent = 'Uninstalled';
+        stBadge.textContent = 'Old backup';
         tdStatus.appendChild(stBadge);
         const metaLine = document.createElement('div');
         metaLine.className = 'backup-meta';
@@ -2628,11 +2652,16 @@
       nm.textContent = dName;
       nm.title = m.description || 'Click for mod details';
       const lh = state.logHealth && state.logHealth[m.id];
-      if (lh && lh.hasRuntimeErrors) {
+      if (m.location !== 'disabled' && hasActionableRuntimeError(lh)) {
         const eb = document.createElement('span');
         eb.className = 'log-err-badge';
-        eb.textContent = lh.criticalCount > 0 ? 'Crash in log' : 'Log error';
-        eb.title = `Last game launch logged ${lh.errorCount} error(s) for this mod. Click to inspect.`;
+        const isStartupCrash = lh.result === 'startup_failed' || (!lh.result && lh.criticalCount > 0);
+        const errN = Number(lh.errorCount) || 0;
+        eb.textContent = isStartupCrash ? 'Crashed at startup' : `${errN} ${errN === 1 ? 'error' : 'errors'} last session`;
+        const srcTag = lh.firstErrorLog ? ` (${lh.firstErrorLog})` : '';
+        eb.title = isStartupCrash
+          ? `Crashed at startup in your last session${srcTag}${lh.firstError ? ': ' + lh.firstError : ''}`
+          : `Logged ${errN} error(s) in your last session${srcTag}${lh.firstError ? ': ' + lh.firstError : ''}`;
         nm.appendChild(eb);
       }
       const compatEntry = getValidCompatEntry(m, true);
@@ -3004,8 +3033,9 @@
   }
 
   async function uninstallInstalledMod(mod, triggerBtn, opts = {}) {
+    const installedMods = state.data ? asArray(state.data.mods) : [];
     const dName = getModDisplayName(mod);
-    const ok = confirm(`Uninstall "${dName}"?\n\nThis removes the mod without creating a backup. Any custom maps (maps\\ or *.nomapz) will still be kept in local\\kept-maps\\ and put back automatically if you reinstall this mod.`);
+    const ok = confirm(buildUninstallConfirmMessage(mod, installedMods));
     if (!ok) return false;
     const origLabel = triggerBtn ? triggerBtn.textContent : 'Uninstall';
     if (triggerBtn) {
@@ -3743,31 +3773,26 @@
       const savedCompat = getValidCompatEntry(mod, isFromInstalled);
       const lh = isInst && state.logHealth && state.logHealth[mod.id];
       if (savedCompat && savedCompat.report) {
-        renderCompatReport(compatPanel, savedCompat.report, true);
+        renderCompatReport(compatPanel, savedCompat.report, true, lh);
         if (!hasPendingUpdate || savedCompat.targetMode === 'update') {
           checkBtn.textContent = hasPendingUpdate ? 'Re-check Update' : 'Re-check Compatibility';
         }
-      } else if (lh && lh.hasRuntimeErrors) {
+      } else if (isInst) {
         compatPanel.hidden = false;
-        const head = document.createElement('div');
-        head.className = 'compat-head';
-        const b = document.createElement('span');
-        b.className = 'badge compat-badge-broken';
-        b.textContent = lh.criticalCount > 0 ? 'Runtime Crash in Last Log' : 'Runtime Error in Last Log';
-        head.appendChild(b);
-        const hint = document.createElement('span');
-        hint.className = 'hint';
-        hint.textContent = `${lh.errorCount} error(s) in BepInEx\\LogOutput.log — click Check Compatibility for full scan.`;
-        head.appendChild(hint);
-        compatPanel.appendChild(head);
-        if (asArray(lh.snippets).length > 0) {
-          const pre = document.createElement('div');
-          pre.className = 'compat-tech';
-          const code = document.createElement('code');
-          code.textContent = asArray(lh.snippets)[0];
-          pre.appendChild(code);
-          compatPanel.appendChild(pre);
+        if (lh && (lh.result === 'startup_failed' || lh.result === 'errors' || lh.result === 'minor' || (!lh.result && lh.hasRuntimeErrors))) {
+          const head = document.createElement('div');
+          head.className = 'compat-head';
+          const b = document.createElement('span');
+          const isCrash = lh.result === 'startup_failed' || (!lh.result && lh.criticalCount > 0);
+          const isMinor = lh.result === 'minor';
+          b.className = isCrash ? 'badge compat-badge-broken' : 'badge compat-badge-caution';
+          const n = Number(lh.errorCount) || 0;
+          b.textContent = isCrash ? 'Crashed at startup' : (isMinor ? `${n} minor ${n === 1 ? 'error' : 'errors'} last session` : `${n} ${n === 1 ? 'error' : 'errors'} last session`);
+          head.appendChild(b);
+          compatPanel.appendChild(head);
         }
+        appendLastRunLine(compatPanel, lh, state.logHealthMeta);
+        appendFirstRuntimeError(compatPanel, lh);
       }
 
       instBadge.hidden = !isInst;
@@ -4467,7 +4492,11 @@
       span.className = 'compat-mini-badge compat-badge-caution';
       span.textContent = isUpd ? 'Update Caution ⚠' : 'Caution ⚠';
     }
-    const sum = (entry.report && entry.report.summary) ? entry.report.summary : '';
+    const sum = (entry.summaryContradictsVerdict && entry.verdictReason)
+      ? entry.verdictReason
+      : ((entry.report && entry.report.verdictReason && entry.report.summaryContradictsVerdict)
+        ? entry.report.verdictReason
+        : ((entry.report && entry.report.summary) ? entry.report.summary : (entry.verdictReason || '')));
     const verInfo = entry.targetVersion ? ` (v${entry.targetVersion})` : '';
     span.title = `Saved compatibility scan${verInfo}${sum ? ': ' + sum : ''}`;
     return span;
@@ -4609,9 +4638,61 @@
       const res = await api('/api/compat/log-health');
       if (res && res.ok && res.byModId) {
         state.logHealth = res.byModId;
+        state.logHealthMeta = {
+          playerLogChecked: Boolean(res.playerLogChecked),
+          playerLogNote: res.playerLogNote || '',
+          logPresent: Boolean(res.logPresent)
+        };
         if (state.data) renderTable();
       }
     } catch (_) {}
+  }
+
+  function formatLastRunText(lh, meta) {
+    const fmtDate = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+    };
+    if (!lh || !lh.result) {
+      const extra = (meta && !meta.playerLogChecked && meta.playerLogNote) ? ` (${meta.playerLogNote})` : '';
+      return `Last run: not run with this version${extra}`;
+    }
+    const dt = fmtDate(lh.sessionTimeUtc);
+    const dtPart = dt ? ` · ${dt}` : '';
+    const plNote = (!lh.playerLogChecked) ? ` · ${lh.playerLogNote || 'Player.log could not be read'}` : '';
+    const n = Number(lh.errorCount) || 0;
+    if (lh.result === 'startup_failed') return `Last run: crashed${dtPart}${plNote}`;
+    if (lh.result === 'errors') return `Last run: errors (${n} ${n === 1 ? 'error' : 'errors'})${dtPart}${plNote}`;
+    if (lh.result === 'minor') return `Last run: minor errors (${n} minor ${n === 1 ? 'error' : 'errors'})${dtPart}${plNote}`;
+    if (lh.result === 'clean') return `Last run: clean${dtPart}`;
+    return `Last run: not verified${dtPart} · ${lh.playerLogNote || 'Player.log could not be read'}`;
+  }
+
+  function appendLastRunLine(panel, lh, meta) {
+    const line = document.createElement('div');
+    line.className = 'hint';
+    line.style.fontWeight = '600';
+    line.textContent = formatLastRunText(lh, meta);
+    panel.appendChild(line);
+  }
+
+  function appendFirstRuntimeError(panel, lh) {
+    if (!lh) return;
+    const firstErr = lh.firstError || (asArray(lh.snippets).length > 0 ? asArray(lh.snippets)[0] : '');
+    if (!firstErr) return;
+    const pre = document.createElement('div');
+    pre.className = 'compat-tech';
+    const lbl = document.createElement('div');
+    lbl.className = 'hint';
+    lbl.style.fontWeight = '600';
+    lbl.style.marginBottom = '4px';
+    lbl.textContent = lh.firstErrorLog ? `First error (from ${lh.firstErrorLog}):` : 'First error:';
+    pre.appendChild(lbl);
+    const code = document.createElement('code');
+    code.textContent = firstErr;
+    pre.appendChild(code);
+    panel.appendChild(pre);
   }
 
   function renderCompatProgress(panel, message, percent) {
@@ -4638,7 +4719,7 @@
     panel.appendChild(track);
   }
 
-  function renderCompatReport(panel, report, isCached = false) {
+  function renderCompatReport(panel, report, isCached = false, runtimeHealthOverride = null) {
     panel.hidden = false;
     panel.replaceChildren();
 
@@ -4691,11 +4772,35 @@
     }
     panel.appendChild(head);
 
-    if (report.summary) {
+    const effLh = runtimeHealthOverride || report.runtimeHealth || null;
+    if (report.targetMode === 'installed') {
+      appendLastRunLine(panel, effLh, state.logHealthMeta);
+      appendFirstRuntimeError(panel, effLh);
+    }
+
+    const contradicts = Boolean(report.summaryContradictsVerdict) || (Boolean(report.originalVerdict) && report.originalVerdict !== report.verdict);
+    if (contradicts && report.verdictReason) {
+      const reasonEl = document.createElement('div');
+      reasonEl.className = 'compat-summary';
+      reasonEl.style.fontWeight = '600';
+      reasonEl.textContent = report.verdictReason;
+      panel.appendChild(reasonEl);
+      if (report.summary) {
+        const oldWrap = document.createElement('div');
+        oldWrap.className = 'hint';
+        oldWrap.textContent = `Older scan: ${report.summary}`;
+        panel.appendChild(oldWrap);
+      }
+    } else if (report.summary) {
       const sum = document.createElement('div');
       sum.className = 'compat-summary';
       sum.textContent = report.summary;
       panel.appendChild(sum);
+    } else if (report.verdictReason) {
+      const reasonEl = document.createElement('div');
+      reasonEl.className = 'compat-summary';
+      reasonEl.textContent = report.verdictReason;
+      panel.appendChild(reasonEl);
     }
 
     if (report.aiNote) {
@@ -4799,7 +4904,8 @@
         panel.appendChild(err);
         return;
       }
-      renderCompatReport(panel, res.report, false);
+      const lhForMod = res.report.modId && state.logHealth && state.logHealth[res.report.modId];
+      renderCompatReport(panel, res.report, false, lhForMod || res.report.runtimeHealth || null);
       if (res.report.modId) {
         const cKey = `${String(res.report.modId).toLowerCase()}|${res.report.targetMode || 'catalog'}`;
         state.compatCache[cKey] = {

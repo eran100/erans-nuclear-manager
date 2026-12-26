@@ -1,4 +1,4 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $ToolDir = Split-Path -Parent $PSScriptRoot
@@ -72,19 +72,11 @@ try {
     Assert-Equal 'abc123def456' $prof.buildHash 'Extracts buildHash from build-hash.txt'
     Assert-Equal $false $prof.hasMonoCecil 'Reports hasMonoCecil = false when Mono.Cecil.dll missing'
 
-    # Hold LogOutput.log open with ReadWrite sharing (simulating running game)
+    # Hold LogOutput.log open with ReadWrite sharing (simulating running game) — verify Read-TextFileShared does not lock/fail
     $lockStream = [System.IO.FileStream]::new($logPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite)
     try {
-        $installedFixtures = @(
-            [pscustomobject]@{ Id = 'BrokenMod'; DisplayName = 'Broken Mod'; FolderPath = (Join-Path $fakeGame 'BepInEx\plugins\BrokenMod') },
-            [pscustomobject]@{ Id = 'HealthyMod'; DisplayName = 'Healthy Mod'; FolderPath = (Join-Path $fakeGame 'BepInEx\plugins\HealthyMod') }
-        )
-        $health = Get-InstalledModLogHealth -GameDir $fakeGame -InstalledMods $installedFixtures
-        Assert-True ($health.ContainsKey('BrokenMod')) 'Log health maps BrokenMod'
-        Assert-True $health['BrokenMod'].hasRuntimeErrors 'BrokenMod hasRuntimeErrors = true'
-        Assert-True ($health['BrokenMod'].criticalCount -ge 1) 'BrokenMod has critical exception count >= 1'
-        Assert-True (@($health['BrokenMod'].snippets).Count -ge 1) 'BrokenMod captures error snippets'
-        Assert-True (-not $health.ContainsKey('HealthyMod') -or -not $health['HealthyMod'].hasRuntimeErrors) 'HealthyMod has no runtime errors'
+        $sharedText = Read-TextFileShared -Path $logPath -MaxBytes 16384
+        Assert-True (-not [string]::IsNullOrWhiteSpace($sharedText) -and $sharedText -match 'BepInEx 5\.4\.23\.4') 'Read-TextFileShared reads LogOutput.log while held open by game'
     } finally {
         $lockStream.Dispose()
     }
@@ -268,8 +260,10 @@ public class Aircraft {
         incompatibilities = @(); harmonyOverlaps = @()
     }
     $crashingLog = [pscustomobject]@{
-        modId = 'BrokenMod'; hasRuntimeErrors = $true; errorCount = 2; criticalCount = 1
-        snippets = @('[Error : BepInEx] MissingMethodException: Aircraft.OldFire')
+        modId = 'BrokenMod'; result = 'startup_failed'; startupFailureCount = 1; playerLogChecked = $true
+        hasRuntimeErrors = $true; errorCount = 2; criticalCount = 1
+        firstError = 'MissingMethodException: Aircraft.OldFire'; firstErrorLog = 'Player.log'
+        snippets = @('[Player.log] MissingMethodException: Aircraft.OldFire')
     }
     $freshGh = [pscustomobject]@{
         releaseTag = '1.1.0'; releasePublishedUtc = '2026-12-25T10:00:00Z'; releasePredatesGame = $false
@@ -438,7 +432,7 @@ public class Aircraft {
     try {
         $catDataDir = Join-Path $tempRoot 'CatScanData'
         New-Item -ItemType Directory -Path $catDataDir -Force | Out-Null
-        $catReport = Invoke-ModCompatibilityScan -GameDir $mockGame -ToolDataDir $catDataDir -Request @{
+        $catReport = Invoke-ModCompatibilityScan -GameDir $mockGame -ToolDataDir $catDataDir -PlayerLogPath (Join-Path $tempRoot 'no_player.log') -GameRunningOverride $false -Request @{
             modId         = 'ornithopter'
             targetMode    = 'catalog'
             displayName   = 'Ornithopter'
@@ -455,6 +449,427 @@ public class Aircraft {
         try { $dlListener.Stop() } catch {}
         try { $dlServerPs.EndInvoke($dlAsync) | Out-Null } catch {}
         $dlServerPs.Dispose()
+    }
+
+    Write-Host '6. Exact Mod Identity, Player.log Attribution, Runtime Memory & Shared Verdict Rules' -ForegroundColor Cyan
+    $realGameDir2 = Split-Path -Parent $ToolDir
+    $realCecil2 = Join-Path $realGameDir2 'BepInEx\core\Mono.Cecil.dll'
+    if (Test-Path -LiteralPath $realCecil2) {
+        $rtWork = Join-Path $tempRoot 'RuntimeWork'
+        $rtGame = Join-Path $rtWork 'Game'
+        $rtData = Join-Path $rtWork 'Data'
+        $rtCore = Join-Path $rtGame 'BepInEx\core'
+        $rtManaged = Join-Path $rtGame 'NuclearOption_Data\Managed'
+        $rtPlugs = Join-Path $rtGame 'BepInEx\plugins'
+        $rtDis = Join-Path $rtGame 'BepInEx\disabledPlugins'
+        New-Item -ItemType Directory -Path $rtCore,$rtManaged,$rtPlugs,$rtDis,$rtData -Force | Out-Null
+        Copy-Item -LiteralPath $realCecil2 -Destination (Join-Path $rtCore 'Mono.Cecil.dll') -Force
+        [System.IO.File]::WriteAllText((Join-Path $rtGame 'NuclearOption.exe'), 'exe')
+        [System.IO.File]::WriteAllText((Join-Path $rtGame 'build-hash.txt'), "build-v1`n")
+
+        # Compile BepInPlugin stub + v1/v2 game assemblies
+        $bepStub = Join-Path $rtWork 'BepStub.dll'
+        Add-Type -OutputAssembly $bepStub -OutputType Library -TypeDefinition @"
+using System;
+namespace BepInEx {
+    [AttributeUsage(AttributeTargets.Class)]
+    public class BepInPlugin : Attribute {
+        public BepInPlugin(string guid, string name, string version) {}
+    }
+}
+namespace HarmonyLib {
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method, AllowMultiple = true)]
+    public class HarmonyPatch : Attribute {
+        public HarmonyPatch(Type t, string methodName) {}
+    }
+}
+"@
+        $rtAsmV1Dir = Join-Path $rtWork 'v1'
+        New-Item -ItemType Directory -Path $rtAsmV1Dir -Force | Out-Null
+        $rtAsmV1 = Join-Path $rtAsmV1Dir 'Assembly-CSharp.dll'
+        Add-Type -OutputAssembly $rtAsmV1 -OutputType Library -TypeDefinition @"
+public class MapDetails {
+    public string PrefabName;
+    public void KeepApi() {}
+    public void RemovedApi() {}
+}
+public class MapLoader {
+    public void LoadBuiltinMap() {}
+}
+"@
+        Add-Type -OutputAssembly (Join-Path $rtManaged 'Assembly-CSharp.dll') -OutputType Library -TypeDefinition @"
+public class MapDetails {
+    public void KeepApi() {}
+}
+public class MapLoader {
+    public void LoadBuiltinMap() {}
+}
+"@
+
+        # Mod 1: NOCustomMaps folder containing plugin named "Custom Maps" v1.5.1 (uses RemovedApi only in a non-startup button method)
+        $dirCustomMaps = Join-Path $rtPlugs 'NOCustomMaps'
+        New-Item -ItemType Directory -Path $dirCustomMaps -Force | Out-Null
+        $dllCustomMaps = Join-Path $dirCustomMaps 'CustomMaps.dll'
+        Add-Type -OutputAssembly $dllCustomMaps -OutputType Library -ReferencedAssemblies @($bepStub, $rtAsmV1) -TypeDefinition @"
+using BepInEx;
+namespace CustomMapsNs {
+    [BepInPlugin("com.author.custommaps", "Custom Maps", "1.5.1")]
+    public class CustomMapsPlugin {
+        public void Awake() {}
+        public void OptionalSettingsButton(MapDetails d) { d.RemovedApi(); }
+    }
+}
+"@
+
+        # Mod 2: NO-AIDS (disabled, plugin "NO-AIDS" 1.0.0) vs NO-AIDS 0.35 fix (enabled, plugin "NO-AIDS 0.35 fix" 1.0.0)
+        $dirNoAids = Join-Path $rtDis 'NO-AIDS'
+        $dirNoAidsFix = Join-Path $rtPlugs 'NO-AIDS-Fix'
+        New-Item -ItemType Directory -Path $dirNoAids,$dirNoAidsFix -Force | Out-Null
+        Add-Type -OutputAssembly (Join-Path $dirNoAids 'NoAids.dll') -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace NoAidsOrig {
+    [BepInPlugin("com.a.noaids", "NO-AIDS", "1.0.0")]
+    public class NoAidsPlugin { public void Awake() {} }
+}
+"@
+        Add-Type -OutputAssembly (Join-Path $dirNoAidsFix 'NoAidsFix.dll') -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace NoAidsFixNs {
+    [BepInPlugin("com.a.noaids.fix", "NO-AIDS 0.35 fix", "1.0.0")]
+    public class NoAidsFixPlugin { public void Awake() {} }
+}
+"@
+
+        # Mod 3: CustomMapLoader (enabled, Awake calls helper which reads missing MapDetails.PrefabName)
+        $dirMapLoader = Join-Path $rtPlugs 'CustomMapLoader'
+        New-Item -ItemType Directory -Path $dirMapLoader -Force | Out-Null
+        $dllMapLoader = Join-Path $dirMapLoader 'CustomMapLoader.dll'
+        Add-Type -OutputAssembly $dllMapLoader -OutputType Library -ReferencedAssemblies @($bepStub, $rtAsmV1) -TypeDefinition @"
+using BepInEx;
+namespace CustomMapLoaderNs {
+    [BepInPlugin("com.a.maploader", "Custom Map Loader", "3.0.0")]
+    public class MapLoaderPlugin {
+        public void Awake() { InitHelper(new MapDetails()); }
+        private string InitHelper(MapDetails d) { return d.PrefabName; }
+    }
+}
+"@
+
+        # Mod 4: NestedTypeMod (enabled, has nested class for PDB/source-path attribution test)
+        $dirNested = Join-Path $rtPlugs 'NestedTypeMod'
+        New-Item -ItemType Directory -Path $dirNested -Force | Out-Null
+        $dllNested = Join-Path $dirNested 'NestedTypeMod.dll'
+        Add-Type -OutputAssembly $dllNested -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace NestedNs {
+    [BepInPlugin("com.a.nested", "Nested Mod", "1.0.0")]
+    public class NestedPlugin {
+        public void Awake() {}
+        public class InnerWorker {
+            public void Tick() {}
+        }
+    }
+}
+"@
+
+        $null = Ensure-MonoCecilLoaded -MonoCecilPath (Join-Path $rtCore 'Mono.Cecil.dll')
+        $idMapLoader = Get-DllIdentityInfo -DllPath $dllMapLoader
+        $idNested    = Get-DllIdentityInfo -DllPath $dllNested
+        Assert-True ($idMapLoader.loaded -and $idMapLoader.mvid.Length -eq 32) 'Reads 32-hex MVID from compiled DLL'
+
+        $rtMods = @(
+            [pscustomobject]@{ Id = 'NOCustomMaps'; DisplayName = 'NOCustomMaps'; FolderPath = $dirCustomMaps; IsEnabled = $true; Version = '1.5.1' },
+            [pscustomobject]@{ Id = 'NO-AIDS'; DisplayName = 'NO-AIDS'; FolderPath = $dirNoAids; IsEnabled = $false; Version = '1.0.0' },
+            [pscustomobject]@{ Id = 'NO-AIDS-Fix'; DisplayName = 'NO-AIDS 0.35 fix'; FolderPath = $dirNoAidsFix; IsEnabled = $true; Version = '1.0.0' },
+            [pscustomobject]@{ Id = 'CustomMapLoader'; DisplayName = 'Custom Map Loader'; FolderPath = $dirMapLoader; IsEnabled = $true; Version = '3.0.0' },
+            [pscustomobject]@{ Id = 'NestedTypeMod'; DisplayName = 'Nested Mod'; FolderPath = $dirNested; IsEnabled = $true; Version = '1.0.0' }
+        )
+
+        # Write LogOutput.log + Player.log AFTER DLLs so DLLs are older than log
+        Start-Sleep -Milliseconds 50
+        $rtLogOut = Join-Path $rtGame 'BepInEx\LogOutput.log'
+        $rtPlayerLog = Join-Path $rtWork 'Player.log'
+        $logOutBody = @"
+[Message:   BepInEx] BepInEx 5.4.23.4 - NuclearOption
+[Info   :   BepInEx] Running under Unity v6000.3.28.9373741
+[Info   :   BepInEx] Loading [Custom Maps 1.5.1]
+[Info   :   BepInEx] Loading [NO-AIDS 0.35 fix 1.0.0]
+[Info   :   BepInEx] Loading [Custom Map Loader 3.0.0]
+[Info   :   BepInEx] Loading [Nested Mod 1.0.0]
+"@
+        [System.IO.File]::WriteAllText($rtLogOut, $logOutBody)
+
+        # Build >3 MB Player.log with REAL unindented Unity stack lines after "  at ", game's own MapLoader error, nested type PDB error, and 20,000 repeats
+        $sbPl = New-Object System.Text.StringBuilder (4 * 1024 * 1024)
+        $null = $sbPl.AppendLine("MissingFieldException: Field not found: string NuclearOption.SceneLoading.MapDetails.PrefabName Due to: Could not find field in class")
+        $null = $sbPl.AppendLine("  at CustomMapLoaderNs.MapLoaderPlugin.Awake () [0x00035] in <$($idMapLoader.mvid)>:0")
+        $null = $sbPl.AppendLine("UnityEngine.GameObject:Internal_AddComponentWithType_Injected(IntPtr, Type)")
+        $null = $sbPl.AppendLine("UnityEngine.GameObject:Internal_AddComponentWithType(Type)")
+        $null = $sbPl.AppendLine("UnityEngine.GameObject:AddComponent(Type)")
+        $null = $sbPl.AppendLine("BepInEx.Bootstrap.Chainloader:Start()")
+        $null = $sbPl.AppendLine("UnityEngine.Application:.cctor()")
+        $null = $sbPl.AppendLine("")
+        # Game's own MapLoader class -> must blame nobody!
+        $null = $sbPl.AppendLine("NullReferenceException: Object reference not set")
+        $null = $sbPl.AppendLine("  at MapLoader.LoadBuiltinMap () [0x00000] in <ffffffffffffffffffffffffffffffff>:0")
+        $null = $sbPl.AppendLine("")
+        # Nested type with PDB source path (no MVID) + 20,000 repeats (>3 MB total)
+        for ($r = 0; $r -lt 20000; $r++) {
+            $null = $sbPl.AppendLine("InvalidOperationException: Repeated nested tick error")
+            $null = $sbPl.AppendLine("  at NestedNs.NestedPlugin+InnerWorker.Tick () [0x00012] in C:\src\NestedMod\Worker.cs:42")
+            $null = $sbPl.AppendLine("  at UnityEngine.MonoBehaviour.Update () [0x00000] in <00000000000000000000000000000000>:0")
+        }
+        [System.IO.File]::WriteAllText($rtPlayerLog, $sbPl.ToString())
+        Assert-True ((Get-Item -LiteralPath $rtPlayerLog).Length -gt 3145728) 'Synthetic Player.log exceeds 3 MB'
+
+        $rtProf = Get-GameEnvironmentProfile -GameDir $rtGame
+        $rtRep = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtMods -PlayerLogPath $rtPlayerLog -ToolDataDir $rtData -GameProfile $rtProf -GameRunningOverride $false -NoCache
+
+        # Test 1: "Custom Maps" in folder NOCustomMaps is recognised as run & clean
+        Assert-True $rtRep.byModId.ContainsKey('NOCustomMaps') 'Test 1: Plugin "Custom Maps" in folder NOCustomMaps is recognised as run'
+        Assert-Equal 'clean' $rtRep.byModId['NOCustomMaps'].result 'Test 1: NOCustomMaps has clean runtime result'
+
+        # Test 2: "NO-AIDS 0.35 fix" does NOT count for disabled "NO-AIDS"
+        Assert-True (-not $rtRep.byModId.ContainsKey('NO-AIDS')) 'Test 2: "NO-AIDS 0.35 fix" does not match mod "NO-AIDS"'
+        Assert-True $rtRep.byModId.ContainsKey('NO-AIDS-Fix') 'Test 2: "NO-AIDS 0.35 fix" matches its own enabled mod'
+
+        # Test 3: MissingFieldException in Awake only in Player.log -> startup_failed & likely_broken
+        Assert-Equal 'startup_failed' $rtRep.byModId['CustomMapLoader'].result 'Test 3: Player.log Awake crash gives startup_failed'
+        Assert-Equal 'Player.log' $rtRep.byModId['CustomMapLoader'].firstErrorLog 'Test 3: Records Player.log as error source'
+        $v3 = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{}) -RuntimeHealth $rtRep.byModId['CustomMapLoader'] -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
+        Assert-Equal 'likely_broken' $v3.finalVerdict 'Test 3: startup_failed gives likely_broken'
+
+        # Test 4: Game's own MapLoader class blames nobody (unassignedCount == 1)
+        Assert-Equal 1 $rtRep.unassignedCount 'Test 4: Game own MapLoader exception is unassigned and blames nobody'
+        Assert-Equal 1 $rtRep.byModId['CustomMapLoader'].errorCount 'Test 4: CustomMapLoader only gets its own 1 error, not game MapLoader'
+
+        # Test 5 & 6: MVID attribution, nested type PDB attribution, >3 MB top startup error, and 20,000 repeat count
+        Assert-Equal 20000 $rtRep.byModId['NestedTypeMod'].errorCount 'Test 5 & 6: Nested type with PDB source path gets exact 20,000 error count'
+        Assert-Equal 'errors' $rtRep.byModId['NestedTypeMod'].result 'Test 5 & 6: 20,000 errors classifies as errors'
+
+        # Test 7: Clean run + AI likely_broken -> likely_compatible; clean run + missing code elsewhere -> caution
+        $v7Clean = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false }) -RuntimeHealth $rtRep.byModId['NOCustomMaps'] -OriginalVerdict 'likely_broken' -TargetMode 'installed'
+        Assert-Equal 'likely_compatible' $v7Clean.finalVerdict 'Test 7: Clean run overrides AI likely_broken to likely_compatible'
+
+        $rtLiveIdx = Get-LiveAssemblyIndex -GameDir $rtGame -MonoCecilPath (Join-Path $rtCore 'Mono.Cecil.dll') -InstalledMods $rtMods
+        $binCustomMaps = Invoke-ModBinaryScan -ScanDir $dirCustomMaps -GameProfile $rtProf -LiveIndex $rtLiveIdx -ModMeta @{ id = 'NOCustomMaps' } -InstalledMods $rtMods
+        Assert-Equal $false $binCustomMaps.missingCodeInStartupOrHarmony 'Test 7 & 8: Missing code in OptionalSettingsButton is NOT in startup/Harmony'
+        $v7MissingElsewhere = Resolve-FinalCompatVerdict -Findings $binCustomMaps -RuntimeHealth $rtRep.byModId['NOCustomMaps'] -OriginalVerdict 'likely_broken' -TargetMode 'installed'
+        Assert-Equal 'caution' $v7MissingElsewhere.finalVerdict 'Test 7: Clean run with missing code elsewhere gives caution'
+
+        # Test 8: No run: missing code at startup -> likely_broken, elsewhere -> caution, only GitHub issue -> caution
+        $binMapLoader = Invoke-ModBinaryScan -ScanDir $dirMapLoader -GameProfile $rtProf -LiveIndex $rtLiveIdx -ModMeta @{ id = 'CustomMapLoader' } -InstalledMods $rtMods
+        Assert-Equal $true $binMapLoader.missingCodeInStartupOrHarmony 'Test 8: Missing MapDetails.PrefabName reached from Awake via InitHelper'
+        $v8Startup = Resolve-FinalCompatVerdict -Findings $binMapLoader -RuntimeHealth $null -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
+        Assert-Equal 'likely_broken' $v8Startup.finalVerdict 'Test 8: No run + missing code at startup gives likely_broken'
+        $v8Elsewhere = Resolve-FinalCompatVerdict -Findings $binCustomMaps -RuntimeHealth $null -OriginalVerdict 'likely_broken' -TargetMode 'installed'
+        Assert-Equal 'caution' $v8Elsewhere.finalVerdict 'Test 8: No run + missing code only elsewhere gives caution'
+        $v8GhOnly = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false; openIssuesCount = 2 }) -RuntimeHealth $null -OriginalVerdict 'likely_broken' -TargetMode 'installed'
+        Assert-Equal 'caution' $v8GhOnly.finalVerdict 'Test 8: No run + only GitHub issue gives caution (never likely_broken)'
+
+        # Test 9: Session where NOCustomMaps is disabled keeps remembered clean result; changed DLL or game version ignores it
+        [System.IO.File]::WriteAllText($rtLogOut, "[Info   :   BepInEx] Loading [NO-AIDS 0.35 fix 1.0.0]`n")
+        [System.IO.File]::WriteAllText($rtPlayerLog, "Clean session without NOCustomMaps`n")
+        $rtModsDisabled = @(
+            [pscustomobject]@{ Id = 'NOCustomMaps'; DisplayName = 'NOCustomMaps'; FolderPath = $dirCustomMaps; IsEnabled = $false; Version = '1.5.1' },
+            [pscustomobject]@{ Id = 'NO-AIDS-Fix'; DisplayName = 'NO-AIDS 0.35 fix'; FolderPath = $dirNoAidsFix; IsEnabled = $true; Version = '1.0.0' }
+        )
+        $rtRepKeep = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath $rtPlayerLog -ToolDataDir $rtData -GameProfile $rtProf -GameRunningOverride $false -NoCache
+        Assert-True ($rtRepKeep.byModId.ContainsKey('NOCustomMaps') -and $rtRepKeep.byModId['NOCustomMaps'].result -eq 'clean' -and $rtRepKeep.byModId['NOCustomMaps'].fromMemory) 'Test 9: Session where mod was disabled keeps remembered clean result'
+
+        # Change game version -> remembered result ignored
+        [System.IO.File]::WriteAllText((Join-Path $rtGame 'build-hash.txt'), "build-v2`n")
+        $rtProfV2 = Get-GameEnvironmentProfile -GameDir $rtGame
+        $rtRepNewGame = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath $rtPlayerLog -ToolDataDir $rtData -GameProfile $rtProfV2 -GameRunningOverride $false -NoCache
+        Assert-True (-not $rtRepNewGame.byModId.ContainsKey('NOCustomMaps')) 'Test 9: Changed game version ignores remembered result'
+
+        # Restore build-v1, recompile NOCustomMaps DLL (new MVID) -> remembered result ignored
+        [System.IO.File]::WriteAllText((Join-Path $rtGame 'build-hash.txt'), "build-v1`n")
+        $rtProfV1Again = Get-GameEnvironmentProfile -GameDir $rtGame
+        $dllCustomMapsV2 = Join-Path $rtWork 'CustomMapsV2.dll'
+        Add-Type -OutputAssembly $dllCustomMapsV2 -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace CustomMapsNs {
+    [BepInPlugin("com.author.custommaps", "Custom Maps", "1.5.2")]
+    public class CustomMapsPluginV2 { public void Awake() {} }
+}
+"@
+        $dirCustomMapsV2 = Join-Path $rtWork 'NOCustomMapsV2'
+        New-Item -ItemType Directory -Path $dirCustomMapsV2 -Force | Out-Null
+        Copy-Item -LiteralPath $dllCustomMapsV2 -Destination (Join-Path $dirCustomMapsV2 'CustomMaps.dll') -Force
+        $rtModsChangedDll = @(
+            [pscustomobject]@{ Id = 'NOCustomMaps'; DisplayName = 'NOCustomMaps'; FolderPath = $dirCustomMapsV2; IsEnabled = $false; Version = '1.5.2' }
+        )
+        $rtRepNewDll = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsChangedDll -PlayerLogPath $rtPlayerLog -ToolDataDir $rtData -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-True (-not $rtRepNewDll.byModId.ContainsKey('NOCustomMaps')) 'Test 9: Changed DLL MVID ignores remembered result'
+
+        # Test 10: Saved wrong likely_broken result is returned corrected by Get-ValidCompatCache (/api/compat/cache) with no scan and no AI call
+        $fpRt = Get-CompatGameFingerprint -GameProfile $rtProfV1Again
+        $wrongSavedReport = [pscustomobject]@{
+            modId         = 'NOCustomMaps'
+            displayName   = 'NOCustomMaps'
+            targetMode    = 'installed'
+            targetVersion = '1.5.1'
+            scannedAtUtc  = '2026-12-25T10:00:00Z'
+            verdict       = 'likely_broken'
+            summary       = 'GitHub issue for 1.4.2 says broken.'
+            findings      = [pscustomobject]@{
+                hardFailures       = @()
+                structuralWarnings = @()
+                softWarnings       = @()
+                infoNotes          = @()
+                openIssuesCount    = 1
+            }
+        }
+        Save-CompatScanResult -ToolDataDir $rtData -Report $wrongSavedReport -GameFingerprint $fpRt
+        $correctedCache = Get-ValidCompatCache -ToolDataDir $rtData -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath $rtPlayerLog -GameRunningOverride $false
+        Assert-True $correctedCache.entries.Contains('nocustommaps|installed') 'Test 10: Saved cache entry returned'
+        Assert-Equal 'likely_compatible' $correctedCache.entries['nocustommaps|installed'].verdict 'Test 10: Wrong likely_broken auto-corrected to likely_compatible by /api/compat/cache'
+        Assert-Equal 'likely_broken' $correctedCache.entries['nocustommaps|installed'].originalVerdict 'Test 10: Preserves originalVerdict for UI Older scan label'
+        Assert-Equal $true $correctedCache.entries['nocustommaps|installed'].summaryContradictsVerdict 'Test 10: Flags summaryContradictsVerdict = true'
+
+        # Test 11: Missing Player.log, locked Player.log, and logs >5 minutes apart -> no crash and NEVER "clean"
+        [System.IO.File]::WriteAllText($rtLogOut, "[Info   :   BepInEx] Loading [NO-AIDS 0.35 fix 1.0.0]`n")
+        $rtRepMissingPl = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath (Join-Path $rtWork 'DoesNotExist.log') -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-Equal $false $rtRepMissingPl.playerLogChecked 'Test 11: Missing Player.log sets playerLogChecked = false'
+        Assert-Equal 'unknown' $rtRepMissingPl.byModId['NO-AIDS-Fix'].result 'Test 11: Missing Player.log never produces clean (gives unknown)'
+
+        # Locked Player.log (exclusive FileShare.None)
+        $lockedPlPath = Join-Path $rtWork 'LockedPlayer.log'
+        [System.IO.File]::WriteAllText($lockedPlPath, "clean`n")
+        $exclFs = [System.IO.FileStream]::new($lockedPlPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $rtRepLocked = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath $lockedPlPath -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+            Assert-Equal $false $rtRepLocked.playerLogChecked 'Test 11: Locked Player.log does not crash and sets playerLogChecked = false'
+            Assert-Equal 'unknown' $rtRepLocked.byModId['NO-AIDS-Fix'].result 'Test 11: Locked Player.log never produces clean'
+        } finally {
+            $exclFs.Dispose()
+        }
+
+        # Different sessions (>5 minutes apart when game closed)
+        $stalePlPath = Join-Path $rtWork 'StalePlayer.log'
+        [System.IO.File]::WriteAllText($stalePlPath, "clean`n")
+        (Get-Item -LiteralPath $stalePlPath).LastWriteTimeUtc = (Get-Item -LiteralPath $rtLogOut).LastWriteTimeUtc.AddMinutes(-20)
+        $rtRepStale = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtModsDisabled -PlayerLogPath $stalePlPath -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-Equal $false $rtRepStale.playerLogChecked 'Test 11: Logs >5 min apart when game closed ignore Player.log'
+        Assert-Equal 'unknown' $rtRepStale.byModId['NO-AIDS-Fix'].result 'Test 11: Logs from different sessions never produce clean'
+
+        # Test 12 (Fix 1): Normal log line mentioning Chainloader after an error is NOT a startup crash
+        $nonStartupPl = Join-Path $rtWork 'NonStartupChainloader.log'
+        $nonStartupText = @"
+InvalidOperationException: Regular runtime hiccup
+  at CustomMapLoaderNs.MapLoaderPlugin.Awake () [0x00010] in <$($idMapLoader.mvid)>:0
+Info: BepInEx.Bootstrap.Chainloader:Start completed normally
+"@
+        [System.IO.File]::WriteAllText($rtLogOut, "[Info   :   BepInEx] Loading [Custom Map Loader 3.0.0]`n")
+        [System.IO.File]::WriteAllText($nonStartupPl, $nonStartupText)
+        $rtNonStart = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $rtMods -PlayerLogPath $nonStartupPl -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-Equal 'minor' $rtNonStart.byModId['CustomMapLoader'].result 'Fix 1: Normal log line mentioning Chainloader after error is NOT startup_failed'
+        Assert-Equal 0 $rtNonStart.byModId['CustomMapLoader'].startupFailureCount 'Fix 1: startupFailureCount stays 0 for normal Chainloader text'
+
+        # Test 13 (Fix 2): Blueprinter + two addons (normal order, reverse order, addon update preserves Blueprinter saved result, v1 store ignored)
+        $bpDir = Join-Path $rtPlugs 'com.nikkorap.blueprinter'
+        $addonADir = Join-Path $bpDir 'addons\addon.alpha'
+        $addonBDir = Join-Path $bpDir 'addons\addon.beta'
+        New-Item -ItemType Directory -Path $bpDir,$addonADir,$addonBDir -Force | Out-Null
+
+        $bpDll = Join-Path $bpDir 'Blueprinter.dll'
+        Add-Type -OutputAssembly $bpDll -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace BpCore {
+    [BepInPlugin("com.nikkorap.blueprinter", "Blueprinter", "2.2.0")]
+    public class BpPlugin { public void Awake() {} }
+}
+"@
+        $addonADll = Join-Path $addonADir 'AddonAlpha.dll'
+        Add-Type -OutputAssembly $addonADll -OutputType Library -ReferencedAssemblies @($bepStub) -TypeDefinition @"
+using BepInEx;
+namespace AddonAlphaNs {
+    [BepInPlugin("addon.alpha", "Addon Alpha", "1.0.0")]
+    public class AlphaPlugin { public void Awake() {} }
+}
+"@
+        $addonANobp = Join-Path $addonADir 'alpha.nobp'
+        $addonBNobp = Join-Path $addonBDir 'beta.nobp'
+        [System.IO.File]::WriteAllText($addonANobp, 'nobp-alpha')
+        [System.IO.File]::WriteAllText($addonBNobp, 'nobp-beta')
+
+        $idAddonA = Get-DllIdentityInfo -DllPath $addonADll
+        $bpDataDir = Join-Path $rtWork 'BpData'
+        New-Item -ItemType Directory -Path $bpDataDir -Force | Out-Null
+
+        # Seed a legacy v1 runtime_health.json to verify v1 entries are ignored
+        $v1StorePath = Get-RuntimeHealthStorePath -ToolDataDir $bpDataDir
+        New-Item -ItemType Directory -Path (Split-Path -Parent $v1StorePath) -Force | Out-Null
+        [System.IO.File]::WriteAllText($v1StorePath, '{"version":1,"entries":{"com.nikkorap.blueprinter":{"modId":"com.nikkorap.blueprinter","result":"startup_failed","gameFingerprint":"stale"}}}')
+        $loadedV1 = Load-RuntimeHealthStore -ToolDataDir $bpDataDir
+        Assert-Equal 0 $loadedV1.Count 'Fix 2: Legacy version 1 runtime_health.json entries are ignored'
+
+        $bpModsFwd = @(
+            [pscustomobject]@{ Id = 'com.nikkorap.blueprinter'; DisplayName = 'Blueprinter'; FolderPath = $bpDir; IsEnabled = $true; Version = '2.2.0' },
+            [pscustomobject]@{ Id = 'addon.alpha'; DisplayName = 'Addon Alpha'; FolderPath = $addonADir; IsEnabled = $true; Version = '1.0.0' },
+            [pscustomobject]@{ Id = 'addon.beta'; DisplayName = 'Addon Beta'; FolderPath = $addonBDir; IsEnabled = $true; Version = '1.0.0' }
+        )
+        $bpModsRev = @($bpModsFwd[2], $bpModsFwd[1], $bpModsFwd[0])
+
+        Start-Sleep -Milliseconds 50
+        $bpLogOut = @"
+[Info   :   BepInEx] Loading [Blueprinter 2.2.0]
+[Info   :   BepInEx] Loading [Addon Alpha 1.0.0]
+[Info   :Blueprinter] [BundleRegistry] Loaded alpha 1.0.0 from $addonANobp
+[Info   :Blueprinter] [BundleRegistry] Loaded beta 1.0.0 from $addonBNobp
+"@
+        $bpPlayerLog = Join-Path $rtWork 'BpPlayer.log'
+        $bpPlBody = @"
+MissingFieldException: Field not found: AddonAlpha missing field
+  at AddonAlphaNs.AlphaPlugin.Awake () [0x00001] in <$($idAddonA.mvid)>:0
+UnityEngine.GameObject:AddComponent(Type)
+BepInEx.Bootstrap.Chainloader:Start()
+
+"@
+        [System.IO.File]::WriteAllText($rtLogOut, $bpLogOut)
+        [System.IO.File]::WriteAllText($bpPlayerLog, $bpPlBody)
+
+        $bpRepFwd = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $bpModsFwd -PlayerLogPath $bpPlayerLog -ToolDataDir $bpDataDir -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-Equal 'clean' $bpRepFwd.byModId['com.nikkorap.blueprinter'].result 'Fix 2 (forward): Blueprinter stays clean despite addon crash'
+        Assert-Equal 1 @($bpRepFwd.byModId['com.nikkorap.blueprinter'].dllMvids).Count 'Fix 2 (forward): Blueprinter snapshot contains only its own DLL MVID'
+        Assert-Equal 0 @($bpRepFwd.byModId['com.nikkorap.blueprinter'].nobpIdents).Count 'Fix 2 (forward): Blueprinter snapshot contains zero addon .nobp files'
+        Assert-Equal 'startup_failed' $bpRepFwd.byModId['addon.alpha'].result 'Fix 2 (forward): Addon Alpha gets its own startup_failed'
+        Assert-Equal 'clean' $bpRepFwd.byModId['addon.beta'].result 'Fix 2 (forward): Addon Beta shows as run and clean'
+
+        $bpRepRev = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $bpModsRev -PlayerLogPath $bpPlayerLog -ToolDataDir $bpDataDir -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-Equal 'clean' $bpRepRev.byModId['com.nikkorap.blueprinter'].result 'Fix 2 (reverse): Blueprinter stays clean'
+        Assert-Equal 'startup_failed' $bpRepRev.byModId['addon.alpha'].result 'Fix 2 (reverse): Addon Alpha gets startup_failed'
+        Assert-Equal 'clean' $bpRepRev.byModId['addon.beta'].result 'Fix 2 (reverse): Addon Beta stays clean'
+
+        # Update addon.beta (.nobp size changes) and run a session where Blueprinter did not run -> Blueprinter keeps its saved clean result!
+        [System.IO.File]::WriteAllText($addonBNobp, 'nobp-beta-updated-longer-payload')
+        [System.IO.File]::WriteAllText($rtLogOut, "[Info   :   BepInEx] Loading [NO-AIDS 0.35 fix 1.0.0]`n")
+        [System.IO.File]::WriteAllText($bpPlayerLog, "Clean session`n")
+        $bpRepAfterAddonUpdate = Get-RuntimeHealthReport -GameDir $rtGame -InstalledMods $bpModsFwd -PlayerLogPath $bpPlayerLog -ToolDataDir $bpDataDir -GameProfile $rtProfV1Again -GameRunningOverride $false -NoCache
+        Assert-True ($bpRepAfterAddonUpdate.byModId.ContainsKey('com.nikkorap.blueprinter') -and $bpRepAfterAddonUpdate.byModId['com.nikkorap.blueprinter'].result -eq 'clean' -and $bpRepAfterAddonUpdate.byModId['com.nikkorap.blueprinter'].fromMemory) 'Fix 2: Updating an addon does not clear Blueprinter saved clean result'
+        Assert-True (-not $bpRepAfterAddonUpdate.byModId.ContainsKey('addon.beta')) 'Fix 2: Updated addon.beta saved result is invalidated as expected'
+
+        # Test 14 (Fix 3): Open GitHub issues do NOT force Caution on likely_compatible, but still cap likely_broken to caution
+        $vIssuesCompat = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false; openIssuesCount = 3 }) -RuntimeHealth $null -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
+        Assert-Equal 'likely_compatible' $vIssuesCompat.finalVerdict 'Fix 3: Saved likely_compatible with 3 open issues and no run stays likely_compatible'
+        $vIssuesBroken = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false; openIssuesCount = 3 }) -RuntimeHealth $null -OriginalVerdict 'likely_broken' -TargetMode 'installed'
+        Assert-Equal 'caution' $vIssuesBroken.finalVerdict 'Fix 3: Saved likely_broken based only on open issues becomes caution'
+        $ghWith3Issues = [pscustomobject]@{
+            releaseTag = '1.0.0'; releasePublishedUtc = ''; releasePredatesGame = $false; releaseNotes = ''
+            openIssues = @(@{ number = 1; title = 'a' }, @{ number = 2; title = 'b' }, @{ number = 3; title = 'c' })
+            readmeExcerpt = ''
+        }
+        $detWith3Issues = Resolve-DeterministicCompatVerdict -BinaryScan $cleanBin -LogHealth $null -GitHubSignals $ghWith3Issues -GameProfile $rtProfV1Again -ModMeta @{} -TargetMode 'installed'
+        Assert-Equal 'likely_compatible' $detWith3Issues.verdict 'Fix 3: New scan with 3 open issues and no other warnings stays likely_compatible'
+        Assert-True (@($detWith3Issues.infoNotes | Where-Object { $_ -like '*3 open GitHub issue*' }).Count -ge 1) 'Fix 3: Open GitHub issues still shown as an info note'
+
+        # Test 15 (Fix 4): Wording for minor runtime errors
+        $vMinor2 = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false }) -RuntimeHealth ([pscustomobject]@{ result = 'minor'; errorCount = 2; playerLogChecked = $true }) -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
+        Assert-Equal 'likely_compatible' $vMinor2.finalVerdict 'Fix 4: minor keeps likely_compatible verdict'
+        Assert-Equal 'Started, with 2 minor errors' $vMinor2.reason 'Fix 4: minor wording says "Started, with 2 minor errors"'
+        $vMinor1 = Resolve-FinalCompatVerdict -Findings ([pscustomobject]@{ missingTypes = @(); missingMembers = @(); brokenHarmonyPatches = @(); missingDependencies = @(); incompatibilities = @(); missingCodeInStartupOrHarmony = $false }) -RuntimeHealth ([pscustomobject]@{ result = 'minor'; errorCount = 1; playerLogChecked = $true }) -OriginalVerdict 'likely_compatible' -TargetMode 'installed'
+        Assert-Equal 'Started, with 1 minor error' $vMinor1.reason 'Fix 4: singular minor wording says "Started, with 1 minor error"'
     }
 
     Write-Host ''
