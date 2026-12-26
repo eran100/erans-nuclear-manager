@@ -1,0 +1,15 @@
+# Runtime state, secrets, cache, backups, and logs (never commit!)
+local/
+
+# Per-user configuration (auto-created with defaults on first launch)
+config.json
+
+# Exported archives and temporary files
+*.zip
+*.log
+*.tmp
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

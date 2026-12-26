@@ -1,0 +1,4738 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Eran's Nuclear Manager</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b1019;
+    --bg-elev: #111827;
+    --bg-card: #151e2f;
+    --bg-card-hover: #182236;
+    --bg-hover: #1b273d;
+    --bg-thead: #0e1522;
+    --bg-nav: #0d1422;
+    --bg-track: #0d1524;
+    --bg-log: #080c14;
+    --bg-row-hover: rgba(27, 39, 61, 0.55);
+    --bg-row-selected: rgba(59, 130, 246, 0.08);
+    --bg-tab-hover: rgba(255, 255, 255, 0.05);
+    --bg-modal-foot: rgba(0, 0, 0, 0.14);
+    --bg-backdrop: rgba(5, 8, 15, 0.7);
+    --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.55);
+    --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.45);
+    --border: #24324a;
+    --border-strong: #334666;
+    --border-row: rgba(36, 50, 74, 0.55);
+    --text: #e6edf7;
+    --text-muted: #8da0bd;
+    --text-dim: #647899;
+    --accent: #3b82f6;
+    --accent-hover: #2563eb;
+    --accent-soft: rgba(59, 130, 246, 0.14);
+    --accent-border: rgba(59, 130, 246, 0.35);
+    --text-blue: #93c5fd;
+    --kpi-blue: #60a5fa;
+    --link: #60a5fa;
+    --green: #22c55e;
+    --green-soft: rgba(34, 197, 94, 0.14);
+    --green-border: rgba(34, 197, 94, 0.3);
+    --text-green: #86efac;
+    --purple: #a855f7;
+    --purple-soft: rgba(168, 85, 247, 0.15);
+    --purple-border: rgba(168, 85, 247, 0.35);
+    --text-purple: #d8b4fe;
+    --amber: #f59e0b;
+    --amber-soft: rgba(245, 158, 11, 0.15);
+    --amber-border: rgba(245, 158, 11, 0.35);
+    --text-amber: #fcd34d;
+    --red: #ef4444;
+    --red-soft: rgba(239, 68, 68, 0.14);
+    --red-soft-hover: rgba(239, 68, 68, 0.24);
+    --red-border: rgba(239, 68, 68, 0.35);
+    --text-red: #fca5a5;
+    --bg-neutral-badge: rgba(148, 163, 184, 0.12);
+    --border-neutral-badge: rgba(148, 163, 184, 0.18);
+    --text-neutral-badge: #cbd5e1;
+    --bg-disabled-badge: rgba(100, 116, 139, 0.18);
+    --text-disabled-badge: #94a3b8;
+    --notice-info-text: #bfdbfe;
+    --notice-ok-text: #bbf7d0;
+    --notice-warn-text: #e9d5ff;
+    --notice-err-text: #fecaca;
+    --switch-bg: #24324a;
+    --switch-knob: #cbd5e1;
+    --switch-on-bg: rgba(34, 197, 94, 0.28);
+    --switch-on-border: rgba(34, 197, 94, 0.65);
+    --switch-on-knob: #4ade80;
+    --radius: 10px;
+    --radius-sm: 7px;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      color-scheme: light;
+      --bg: #f3f6fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8fafc;
+      --bg-hover: #eef2f7;
+      --bg-thead: #f1f5f9;
+      --bg-nav: #e9eef5;
+      --bg-track: #e2e8f0;
+      --bg-log: #f8fafc;
+      --bg-row-hover: #f4f7fb;
+      --bg-row-selected: rgba(37, 99, 235, 0.08);
+      --bg-tab-hover: rgba(15, 23, 42, 0.05);
+      --bg-modal-foot: #f8fafc;
+      --bg-backdrop: rgba(15, 23, 42, 0.42);
+      --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.22);
+      --shadow-toast: 0 12px 32px rgba(15, 23, 42, 0.16);
+      --border: #d8e0eb;
+      --border-strong: #b9c6d8;
+      --border-row: #e6ecf4;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.1);
+      --accent-border: rgba(37, 99, 235, 0.32);
+      --text-blue: #1d4ed8;
+      --kpi-blue: #2563eb;
+      --link: #2563eb;
+      --green: #16a34a;
+      --green-soft: rgba(22, 163, 74, 0.11);
+      --green-border: rgba(22, 163, 74, 0.3);
+      --text-green: #15803d;
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.1);
+      --purple-border: rgba(124, 58, 237, 0.3);
+      --text-purple: #6d28d9;
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.12);
+      --amber-border: rgba(217, 119, 6, 0.32);
+      --text-amber: #b45309;
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.09);
+      --red-soft-hover: rgba(220, 38, 38, 0.16);
+      --red-border: rgba(220, 38, 38, 0.3);
+      --text-red: #b91c1c;
+      --bg-neutral-badge: #eef2f7;
+      --border-neutral-badge: #d8e0eb;
+      --text-neutral-badge: #334155;
+      --bg-disabled-badge: #e2e8f0;
+      --text-disabled-badge: #475569;
+      --notice-info-text: #1e40af;
+      --notice-ok-text: #166534;
+      --notice-warn-text: #5b21b6;
+      --notice-err-text: #991b1b;
+      --switch-bg: #cbd5e1;
+      --switch-knob: #ffffff;
+      --switch-on-bg: rgba(22, 163, 74, 0.22);
+      --switch-on-border: rgba(22, 163, 74, 0.55);
+      --switch-on-knob: #16a34a;
+    }
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f3f6fb;
+    --bg-elev: #ffffff;
+    --bg-card: #ffffff;
+    --bg-card-hover: #f8fafc;
+    --bg-hover: #eef2f7;
+    --bg-thead: #f1f5f9;
+    --bg-nav: #e9eef5;
+    --bg-track: #e2e8f0;
+    --bg-log: #f8fafc;
+    --bg-row-hover: #f4f7fb;
+    --bg-row-selected: rgba(37, 99, 235, 0.08);
+    --bg-tab-hover: rgba(15, 23, 42, 0.05);
+    --bg-modal-foot: #f8fafc;
+    --bg-backdrop: rgba(15, 23, 42, 0.42);
+    --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.22);
+    --shadow-toast: 0 12px 32px rgba(15, 23, 42, 0.16);
+    --border: #d8e0eb;
+    --border-strong: #b9c6d8;
+    --border-row: #e6ecf4;
+    --text: #0f172a;
+    --text-muted: #475569;
+    --text-dim: #64748b;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: rgba(37, 99, 235, 0.1);
+    --accent-border: rgba(37, 99, 235, 0.32);
+    --text-blue: #1d4ed8;
+    --kpi-blue: #2563eb;
+    --link: #2563eb;
+    --green: #16a34a;
+    --green-soft: rgba(22, 163, 74, 0.11);
+    --green-border: rgba(22, 163, 74, 0.3);
+    --text-green: #15803d;
+    --purple: #7c3aed;
+    --purple-soft: rgba(124, 58, 237, 0.1);
+    --purple-border: rgba(124, 58, 237, 0.3);
+    --text-purple: #6d28d9;
+    --amber: #d97706;
+    --amber-soft: rgba(217, 119, 6, 0.12);
+    --amber-border: rgba(217, 119, 6, 0.32);
+    --text-amber: #b45309;
+    --red: #dc2626;
+    --red-soft: rgba(220, 38, 38, 0.09);
+    --red-soft-hover: rgba(220, 38, 38, 0.16);
+    --red-border: rgba(220, 38, 38, 0.3);
+    --text-red: #b91c1c;
+    --bg-neutral-badge: #eef2f7;
+    --border-neutral-badge: #d8e0eb;
+    --text-neutral-badge: #334155;
+    --bg-disabled-badge: #e2e8f0;
+    --text-disabled-badge: #475569;
+    --notice-info-text: #1e40af;
+    --notice-ok-text: #166534;
+    --notice-warn-text: #5b21b6;
+    --notice-err-text: #991b1b;
+    --switch-bg: #cbd5e1;
+    --switch-knob: #ffffff;
+    --switch-on-bg: rgba(22, 163, 74, 0.22);
+    --switch-on-border: rgba(22, 163, 74, 0.55);
+    --switch-on-knob: #16a34a;
+  }
+
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 14px 22px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+  .brand-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #2563eb, #7c3aed);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+  .brand-sub {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 440px;
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .pill.ok { color: var(--text-green); border-color: var(--green-border); background: var(--green-soft); }
+  .pill.warn { color: var(--text-amber); border-color: var(--amber-border); background: var(--amber-soft); }
+  .pill.bad { color: var(--text-red); border-color: var(--red-border); background: var(--red-soft); }
+
+  /* Buttons */
+  button {
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 550;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-card);
+    color: var(--text);
+    padding: 7px 13px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--text-muted); padding: 5px 8px; }
+  button.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); border-color: var(--border); }
+  button.danger { color: var(--text-red); border-color: var(--red-border); background: var(--red-soft); }
+  button.danger:hover:not(:disabled) { background: var(--red-soft-hover); }
+  button.icon-btn {
+    padding: 4px 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: 6px;
+    background: transparent;
+    border-color: transparent;
+    color: var(--text-muted);
+  }
+  button.icon-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); border-color: var(--border); }
+  button.icon-btn.active { color: var(--text-amber); background: var(--amber-soft); border-color: var(--amber-border); }
+  button.icon-btn.active-pre { color: var(--text-purple); background: var(--purple-soft); border-color: var(--purple-border); }
+  button.icon-btn.danger-text { color: var(--text-red); }
+
+  /* Main content */
+  .main {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 18px 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .main > * { flex-shrink: 0; }
+
+  /* KPI cards */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .kpi {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.12s, transform 0.1s;
+  }
+  .kpi:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+  .kpi-label { font-size: 12px; color: var(--text-muted); font-weight: 500; }
+  .kpi-value { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .kpi.green .kpi-value { color: var(--green); }
+  .kpi.purple .kpi-value { color: var(--purple); }
+  .kpi.blue .kpi-value { color: var(--kpi-blue); }
+
+  /* Toolbar */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 3px;
+  }
+  .tab {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 5px 11px;
+    font-size: 12.5px;
+    border-radius: 5px;
+  }
+  .tab:hover { color: var(--text); background: var(--bg-tab-hover); }
+  .tab.active { background: var(--accent-soft); color: var(--text-blue); }
+
+  .search {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 7px 11px;
+    width: 260px;
+    font-size: 13px;
+    outline: none;
+  }
+  .search:focus { border-color: var(--accent); }
+
+  /* Table */
+  .table-wrap {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  thead th {
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-dim);
+    padding: 10px 12px;
+    background: var(--bg-thead);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border-row);
+    vertical-align: middle;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--bg-row-hover); }
+  tbody tr.selected { background: var(--bg-row-selected); }
+  .col-check { width: 38px; text-align: center; }
+  .col-ver { font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--text-muted); white-space: nowrap; }
+  .col-ver.ahead { color: var(--text-green); font-weight: 600; }
+  .mod-name { font-weight: 600; color: var(--text); }
+  .mod-repo { font-size: 11.5px; color: var(--text-dim); margin-top: 1px; }
+  .row-actions { display: flex; align-items: center; gap: 3px; justify-content: flex-end; }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .badge.loc { background: var(--bg-neutral-badge); color: var(--text-neutral-badge); font-weight: 500; }
+  .badge.loc.gh { background: var(--accent-soft); color: var(--text-blue); }
+  .badge.loc.local { background: var(--bg-neutral-badge); color: var(--text-dim); border: 1px solid var(--border); }
+  .badge.loc.dis { background: var(--bg-disabled-badge); color: var(--text-disabled-badge); }
+  .badge.update { background: var(--green-soft); color: var(--text-green); border: 1px solid var(--green-border); }
+  .badge.handoff { background: var(--purple-soft); color: var(--text-purple); border: 1px solid var(--purple-border); }
+  .badge.current { background: var(--bg-neutral-badge); color: var(--text-disabled-badge); }
+  .badge.local { background: var(--bg-neutral-badge); color: var(--text-dim); border: 1px solid var(--border); }
+  .badge.pinned { background: var(--amber-soft); color: var(--text-amber); }
+  .badge.custom-build { background: var(--amber-soft); color: var(--text-amber); border: 1px solid var(--amber-border); font-size: 10px; padding: 1px 6px; margin-left: 6px; font-weight: 650; }
+  .badge.error { background: var(--red-soft); color: var(--text-red); }
+  .badge.rec { background: var(--green-soft); color: var(--text-green); margin-left: 8px; font-size: 10.5px; }
+
+  .empty-state {
+    padding: 40px 20px;
+    text-align: center;
+    color: var(--text-muted);
+  }
+
+  /* Sticky Footer */
+  .footer {
+    flex-shrink: 0;
+    background: var(--bg-elev);
+    border-top: 1px solid var(--border);
+  }
+  .footer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 22px;
+    gap: 12px;
+  }
+  .footer-left { display: flex; align-items: center; gap: 12px; color: var(--text-muted); font-size: 13px; }
+  .footer-right { display: flex; align-items: center; gap: 10px; }
+  .log-drawer {
+    border-top: 1px solid var(--border);
+    background: var(--bg-log);
+    max-height: 150px;
+    overflow: auto;
+    padding: 10px 22px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    display: none;
+  }
+  .log-drawer.open { display: block; }
+  .log-line { padding: 2px 0; color: var(--text-muted); }
+  .log-line.ok { color: var(--text-green); }
+  .log-line.err { color: var(--text-red); }
+  .log-line.warn { color: var(--text-amber); }
+
+  /* Modals */
+  dialog {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 12px;
+    padding: 0;
+    width: min(560px, calc(100vw - 32px));
+    box-shadow: var(--shadow-modal);
+  }
+  dialog::backdrop {
+    background: var(--bg-backdrop);
+    backdrop-filter: blur(2px);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  .modal-title { font-size: 15.5px; font-weight: 650; margin: 0; }
+  .modal-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 14px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-modal-foot);
+  }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field label { font-size: 12.5px; font-weight: 550; color: var(--text-muted); }
+  .field input[type="text"],
+  .field input[type="password"],
+  .field input[type="number"],
+  .field select {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 8px 11px;
+    font-size: 13.5px;
+    font-family: inherit;
+    outline: none;
+    width: 100%;
+  }
+  .field input:focus,
+  .field select:focus { border-color: var(--accent); }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .radio-list { display: flex; flex-direction: column; gap: 7px; }
+  .radio-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+  .radio-card:hover { border-color: var(--border-strong); }
+  .radio-card .meta { font-size: 12px; color: var(--text-dim); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .notice {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12.5px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--notice-info-text);
+  }
+  .notice.ok { background: var(--green-soft); border-color: var(--green-border); color: var(--notice-ok-text); }
+  .notice.warn { background: var(--purple-soft); border-color: var(--purple-border); color: var(--notice-warn-text); }
+  .notice.err { background: var(--red-soft); border-color: var(--red-border); color: var(--notice-err-text); }
+  .hint { font-size: 12px; color: var(--text-dim); }
+  .hint a { color: var(--link); text-decoration: none; }
+
+  /* Mod Pack Modal */
+  dialog.modpack-dialog {
+    width: min(680px, calc(100vw - 32px));
+    max-height: calc(100vh - 36px);
+  }
+  dialog.modpack-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  dialog.modpack-dialog .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  dialog.modpack-dialog .modal-body > * { flex-shrink: 0; }
+  .mp-tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    padding: 0 20px;
+    background: var(--bg-modal-foot);
+  }
+  .mp-tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .mp-tab:hover { color: var(--text); background: transparent; }
+  .mp-tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+  .mp-pane { display: flex; flex-direction: column; gap: 12px; }
+  .mp-textarea {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 9px 11px;
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    width: 100%;
+    min-height: 92px;
+    resize: vertical;
+    outline: none;
+  }
+  .mp-textarea:focus { border-color: var(--accent); }
+  .mp-file-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .mp-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .mp-list-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .mp-list-item:last-child { border-bottom: none; }
+  .mp-list-meta {
+    font-size: 11.5px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .mp-plan-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mp-group {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elev);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mp-group-title {
+    font-size: 12.5px;
+    font-weight: 650;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mp-group-title.install { color: var(--text-green); }
+  .mp-group-title.change { color: var(--text-amber); }
+  .mp-group-title.enable { color: var(--accent); }
+  .mp-group-title.exact { color: var(--text-dim); }
+  .mp-group-title.disable { color: var(--text-red); }
+  .mp-group-items {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12.5px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .hint a:hover { text-decoration: underline; }
+  .row-inline { display: flex; gap: 8px; align-items: center; }
+
+  /* Progress Banner */
+  .progress-banner {
+    background: var(--bg-card);
+    border: 1px solid var(--accent-border);
+    border-radius: var(--radius);
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .progress-banner[hidden] { display: none; }
+  .progress-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .progress-text { color: var(--text); font-weight: 550; }
+  .progress-count { color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  .progress-track {
+    height: 7px;
+    border-radius: 999px;
+    background: var(--bg-track);
+    overflow: hidden;
+    border: 1px solid var(--border);
+  }
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #3b82f6, #8b5cf6);
+    transition: width 0.18s ease-out;
+  }
+  .progress-fill.indeterminate {
+    width: 35%;
+    animation: indeterminateSlide 1.2s ease-in-out infinite;
+  }
+  @keyframes indeterminateSlide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+
+  /* Toggle Switch */
+  .switch {
+    position: relative;
+    display: inline-block;
+    width: 36px;
+    height: 20px;
+    vertical-align: middle;
+  }
+  .switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+  }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: var(--switch-bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    height: 14px;
+    width: 14px;
+    left: 2px;
+    top: 2px;
+    background: var(--switch-knob);
+    border-radius: 50%;
+    transition: transform 0.15s, background 0.15s;
+  }
+  .switch input:checked + .slider {
+    background: var(--switch-on-bg);
+    border-color: var(--switch-on-border);
+  }
+  .switch input:checked + .slider::before {
+    transform: translateX(16px);
+    background: var(--switch-on-knob);
+  }
+  .switch input:disabled + .slider { opacity: 0.45; cursor: wait; }
+  .switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* Toast Notifications */
+  .toast-container {
+    position: fixed;
+    right: 20px;
+    bottom: 68px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 1000;
+    pointer-events: none;
+  }
+  .toast {
+    background: var(--bg-card);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+    font-size: 13px;
+    box-shadow: var(--shadow-toast);
+    max-width: 380px;
+    pointer-events: auto;
+    animation: toastIn 0.16s ease-out;
+  }
+  .toast.ok { border-left-color: var(--green); }
+  .toast.warn { border-left-color: var(--amber); }
+  .toast.err { border-left-color: var(--red); }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Page Switcher & Browse Mods */
+  .page-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: var(--bg-nav);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 3px;
+    flex-shrink: 0;
+  }
+  .page-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 6px;
+  }
+  .page-btn:hover { background: var(--bg-tab-hover); color: var(--text); }
+  .page-btn.active { background: var(--accent-soft); color: var(--text-blue); }
+
+  .view-section {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .view-section[hidden] { display: none; }
+
+  select.sort-select {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+    cursor: pointer;
+  }
+  select.sort-select:focus { border-color: var(--accent); }
+
+  .catalog-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 12px;
+  }
+  .mod-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .mod-card:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+  .mod-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .mod-card-title {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text);
+    line-height: 1.25;
+  }
+  .mod-card-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .mod-card-desc {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 36px;
+  }
+  .tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .tag-chip {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--bg-neutral-badge);
+    color: var(--text-disabled-badge);
+    border: 1px solid var(--border-neutral-badge);
+  }
+  .tag-chip.dep {
+    background: var(--accent-soft);
+    color: var(--text-blue);
+    border-color: var(--accent-border);
+  }
+  .tag-chip.dep-missing {
+    background: var(--amber-soft);
+    color: var(--text-amber);
+    border-color: var(--amber-border);
+  }
+  .mod-card-foot {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-row);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .mod-card-ver {
+    font-size: 12px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .badge.installed-ok {
+    background: var(--green-soft);
+    color: var(--text-green);
+    border: 1px solid var(--green-border);
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  /* Browse Grid / List Toggle & Mod Images */
+  .view-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 3px;
+  }
+  .view-toggle button {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 4px 9px;
+    font-size: 12px;
+    border-radius: 5px;
+  }
+  .view-toggle button:hover { background: var(--bg-tab-hover); color: var(--text); }
+  .view-toggle button.active { background: var(--accent-soft); color: var(--text-blue); }
+
+  .mod-card {
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .mod-card-banner {
+    width: calc(100% + 32px);
+    height: 144px;
+    object-fit: cover;
+    margin: -15px -16px 4px;
+    display: block;
+    background: var(--bg-track);
+    border-bottom: 1px solid var(--border);
+  }
+  .catalog-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .catalog-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .catalog-row:hover { border-color: var(--border-strong); background: var(--bg-card-hover); }
+  .row-thumb {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: var(--bg-track);
+    border: 1px solid var(--border);
+  }
+  .row-thumb-sm {
+    width: 32px;
+    height: 32px;
+    border-radius: 7px;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: var(--bg-track);
+    border: 1px solid var(--border);
+  }
+  .row-monogram {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-blue);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+  }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .row-title { font-size: 14px; font-weight: 650; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-desc { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .row-stats { font-size: 12px; color: var(--text-dim); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .row-action { flex-shrink: 0; }
+
+  .mod-cell-wrap { display: flex; align-items: center; gap: 10px; }
+  .mod-clickable { cursor: pointer; text-align: left; background: none; border: none; padding: 0; color: inherit; font: inherit; display: block; min-width: 0; white-space: normal; }
+  .mod-clickable:hover .mod-name { color: var(--text-blue); text-decoration: underline; }
+  .mod-clickable:hover { background: none; border: none; }
+
+  /* Mod Details Modal */
+  dialog.details-dialog {
+    width: min(760px, calc(100vw - 32px));
+    max-height: 88vh;
+    overflow: hidden;
+  }
+  dialog.details-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .details-body {
+    overflow-y: auto;
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .details-banner {
+    width: 100%;
+    max-height: 240px;
+    object-fit: cover;
+    display: block;
+    background: var(--bg-track);
+    border-bottom: 1px solid var(--border);
+  }
+  .details-pad {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .details-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+  .link-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .link-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 550;
+    text-decoration: none;
+    color: var(--text-blue);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+  }
+  .link-pill:hover { filter: brightness(1.08); }
+  .details-divider {
+    height: 1px;
+    background: var(--border);
+  }
+  .readme-box {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    font-size: 13.5px;
+    line-height: 1.55;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .readme-box h1, .readme-box h2, .readme-box h3, .readme-box h4 {
+    margin: 14px 0 8px;
+    line-height: 1.3;
+  }
+  .readme-box h1:first-child, .readme-box h2:first-child, .readme-box h3:first-child { margin-top: 0; }
+  .readme-box h1 { font-size: 18px; border-bottom: 1px solid var(--border); padding-bottom: 5px; }
+  .readme-box h2 { font-size: 15.5px; }
+  .readme-box h3 { font-size: 14px; }
+  .readme-box p { margin: 8px 0; }
+  .readme-box ul, .readme-box ol { margin: 8px 0; padding-left: 22px; }
+  .readme-box li { margin: 3px 0; }
+  .readme-box pre {
+    background: var(--bg-log);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+  }
+  .readme-box code {
+    background: var(--bg-neutral-badge);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+  }
+  .readme-box pre code { background: none; padding: 0; }
+  .readme-box blockquote {
+    margin: 8px 0;
+    padding: 4px 12px;
+    border-left: 3px solid var(--border-strong);
+    color: var(--text-muted);
+  }
+  .readme-box a { color: var(--link); }
+  .readme-box img { max-width: 100%; height: auto; border-radius: var(--radius-sm); margin: 6px 0; }
+  .readme-box a img { display: inline-block; vertical-align: middle; margin: 2px 4px 2px 0; border-radius: 4px; }
+  .readme-box hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+  .readme-table-wrap { overflow-x: auto; margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .readme-box table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .readme-box thead th {
+    background: var(--bg-thead);
+    color: var(--text);
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-strong);
+    border-right: 1px solid var(--border-row);
+    text-align: left;
+  }
+  .readme-box thead th:last-child { border-right: none; }
+  .readme-box tbody td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-row);
+    border-right: 1px solid var(--border-row);
+  }
+  .readme-box tbody td:last-child { border-right: none; }
+  .readme-box tbody tr:last-child td { border-bottom: none; }
+  .readme-box kbd {
+    display: inline-block;
+    padding: 1px 6px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+  }
+  .readme-box sub, .readme-box sup { font-size: 0.78em; color: var(--text-muted); }
+  .readme-box details {
+    margin: 8px 0;
+    padding: 8px 12px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .readme-box summary { cursor: pointer; font-weight: 600; }
+
+  /* Compatibility Scanner Card & Badges */
+  .compat-panel {
+    margin: 10px 0 4px;
+    padding: 12px 14px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .compat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .compat-badge-ok {
+    background: var(--bg-ok-badge, rgba(34, 197, 94, 0.16));
+    color: var(--ok, #16a34a);
+    border: 1px solid var(--ok, #16a34a);
+  }
+  .compat-badge-caution {
+    background: var(--bg-warn-badge, rgba(245, 158, 11, 0.16));
+    color: var(--warn, #d97706);
+    border: 1px solid var(--warn, #d97706);
+  }
+  .compat-badge-broken {
+    background: var(--bg-err-badge, rgba(239, 68, 68, 0.16));
+    color: var(--err, #dc2626);
+    border: 1px solid var(--err, #dc2626);
+  }
+  .compat-progress-track {
+    height: 6px;
+    border-radius: 999px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .compat-progress-fill {
+    height: 100%;
+    width: 10%;
+    background: var(--accent);
+    transition: width 0.2s ease;
+  }
+  .compat-summary { font-size: 13.5px; line-height: 1.45; color: var(--text); }
+  .compat-list { margin: 2px 0 0 18px; padding: 0; font-size: 12.5px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
+  .compat-tech {
+    margin-top: 4px;
+    padding: 8px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+  }
+  .compat-tech summary { cursor: pointer; font-weight: 600; color: var(--text-muted); }
+  .compat-tech ul { margin: 6px 0 0 16px; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+  .compat-tech code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px; }
+  .log-err-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    margin-left: 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    background: var(--bg-err-badge, rgba(239, 68, 68, 0.16));
+    color: var(--err, #dc2626);
+    border: 1px solid var(--err, #dc2626);
+    vertical-align: middle;
+  }
+  .compat-mini-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    margin-left: 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .settings-divider {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 4px 0;
+  }
+  .settings-section-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+
+  @media (max-width: 860px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .brand-sub { max-width: 200px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-icon" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>
+      </svg>
+    </div>
+    <div style="min-width:0">
+      <div class="brand-title">Eran's Nuclear Manager</div>
+      <div class="brand-sub" id="gameDirText">Connecting...</div>
+    </div>
+  </div>
+  <nav class="page-nav" aria-label="Views">
+    <button type="button" class="page-btn active" id="navInstalledBtn">Installed</button>
+    <button type="button" class="page-btn" id="navBrowseBtn">Browse Mods</button>
+  </nav>
+  <div class="topbar-actions">
+    <span class="pill" id="rateLimitPill">API: --</span>
+    <button id="refreshBtn" type="button">Refresh</button>
+    <button id="addModBtn" type="button" class="primary">+ Add GitHub Mod</button>
+    <button id="modPackBtn" type="button">Mod Pack</button>
+    <button id="exportBtn" type="button">Export Zip</button>
+    <button id="settingsBtn" type="button">Settings</button>
+  </div>
+</header>
+
+<main class="main">
+  <section class="progress-banner" id="progressBanner" hidden aria-live="polite">
+    <div class="progress-top">
+      <span class="progress-text" id="progressText">Working...</span>
+      <span class="progress-count" id="progressCount"></span>
+    </div>
+    <div class="progress-track">
+      <div class="progress-fill indeterminate" id="progressFill"></div>
+    </div>
+  </section>
+
+  <div class="view-section" id="installedView">
+  <section class="kpi-grid" aria-label="Summary">
+    <button class="kpi" type="button" data-filter="all">
+      <span class="kpi-label">Total Managed Mods</span>
+      <span class="kpi-value" id="kpiTotal">-</span>
+    </button>
+    <button class="kpi green" type="button" data-filter="updates">
+      <span class="kpi-label">Updates Ready</span>
+      <span class="kpi-value" id="kpiUpdates">-</span>
+    </button>
+    <button class="kpi purple" type="button" data-filter="handoffs">
+      <span class="kpi-label">NOMM Handoffs Ready</span>
+      <span class="kpi-value" id="kpiHandoffs">-</span>
+    </button>
+    <button class="kpi blue" type="button" data-filter="github">
+      <span class="kpi-label">GitHub-Only Mods</span>
+      <span class="kpi-value" id="kpiGithub">-</span>
+    </button>
+  </section>
+
+  <section class="toolbar">
+    <div class="tabs" role="tablist" id="filterTabs">
+      <button class="tab active" type="button" data-filter="all">All</button>
+      <button class="tab" type="button" data-filter="updates">Updates</button>
+      <button class="tab" type="button" data-filter="handoffs">Handoffs</button>
+      <button class="tab" type="button" data-filter="plugins">Plugins</button>
+      <button class="tab" type="button" data-filter="addons">Addons</button>
+      <button class="tab" type="button" data-filter="disabled">Disabled</button>
+      <button class="tab" type="button" data-filter="github">GH-Only</button>
+      <button class="tab" type="button" data-filter="local">Local</button>
+    </div>
+    <div class="row-inline">
+      <button type="button" id="btnCheckAllUnchecked" disabled title="Run compatibility scan for all installed mods without a valid saved result">Check Unchecked</button>
+      <input class="search" id="searchInput" type="search" placeholder="Search name, author, id, or repo...">
+    </div>
+  </section>
+
+  <section class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="col-check"><input type="checkbox" id="selectAllBox" aria-label="Select all actionable mods"></th>
+          <th>Enabled</th>
+          <th>Mod</th>
+          <th>Location</th>
+          <th>Installed</th>
+          <th>NOMNOM</th>
+          <th>GitHub</th>
+          <th>Status</th>
+          <th style="text-align:right">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="modTableBody">
+        <tr><td colspan="9" class="empty-state">Checking NOMNOM and GitHub releases...</td></tr>
+      </tbody>
+    </table>
+  </section>
+  </div>
+
+  <div class="view-section" id="browseView" hidden>
+    <section class="toolbar">
+      <div class="tabs" role="tablist" id="browseTabs">
+        <button class="tab active" type="button" data-bfilter="all">All</button>
+        <button class="tab" type="button" data-bfilter="plugin">Plugins</button>
+        <button class="tab" type="button" data-bfilter="addon">Blueprinter Addons</button>
+        <button class="tab" type="button" data-bfilter="available">Not Installed</button>
+      </div>
+      <div class="row-inline">
+        <div class="view-toggle" role="group" aria-label="Browse view mode">
+          <button type="button" id="browseViewGrid" class="active" title="Grid view">Grid</button>
+          <button type="button" id="browseViewList" title="List view">List</button>
+        </div>
+        <select class="sort-select" id="browseSort" aria-label="Sort catalog">
+          <option value="popular">Most Popular</option>
+          <option value="name">Name A–Z</option>
+        </select>
+        <input class="search" id="browseSearch" type="search" placeholder="Search name, author, tag...">
+      </div>
+    </section>
+    <div id="browseStatus" class="hint" hidden></div>
+    <section class="catalog-grid" id="catalogGrid"></section>
+  </div>
+</main>
+
+<footer class="footer" id="installedFooter">
+  <div class="footer-bar">
+    <div class="footer-left">
+      <span id="selectionText">0 selected</span>
+      <button type="button" class="ghost" id="toggleLogBtn">Activity Log</button>
+    </div>
+    <div class="footer-right">
+      <button type="button" id="selectUpdatesBtn">Select All Updates</button>
+      <button type="button" class="primary" id="updateSelectedBtn" disabled>Update / Migrate Selected</button>
+    </div>
+  </div>
+  <div class="log-drawer" id="logDrawer"></div>
+</footer>
+
+<div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+<!-- Add GitHub Mod Modal -->
+<dialog id="addDialog">
+  <div class="modal-head">
+    <h2 class="modal-title">Add GitHub Mod</h2>
+    <button type="button" class="ghost" data-close="addDialog">Close</button>
+  </div>
+  <div class="modal-body">
+    <div class="field">
+      <label for="addUrlInput">GitHub repository URL (or owner/repo)</label>
+      <div class="row-inline">
+        <input type="text" id="addUrlInput" placeholder="https://github.com/owner/repo">
+        <button type="button" id="addPreviewBtn">Preview</button>
+      </div>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" id="addPreCheck">
+      <span>Include pre-releases (betas / RCs)</span>
+    </label>
+    <div id="addNotice" class="notice" hidden></div>
+    <div id="addPreviewArea" hidden style="display:flex;flex-direction:column;gap:12px">
+      <div class="field">
+        <div class="row-inline" style="justify-content:space-between;align-items:center">
+          <label>Install as</label>
+          <span id="addTypeBadge" class="badge rec" hidden>Auto-detected</span>
+        </div>
+        <div class="row-inline">
+          <label class="radio-card" style="flex:1">
+            <input type="radio" name="addType" value="plugin" checked>
+            <span>BepInEx Plugin</span>
+          </label>
+          <label class="radio-card" style="flex:1">
+            <input type="radio" name="addType" value="addon">
+            <span>Blueprinter Addon</span>
+          </label>
+        </div>
+        <div id="addTypeHint" class="hint" hidden></div>
+      </div>
+      <div class="field">
+        <label>Release asset</label>
+        <div class="radio-list" id="addAssetList"></div>
+      </div>
+      <div id="addCompatPanel" class="compat-panel" hidden></div>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="addDialog">Cancel</button>
+    <button type="button" id="btnAddCheckCompat" disabled>Check Compatibility</button>
+    <button type="button" class="primary" id="addInstallBtn" disabled>Install Mod</button>
+  </div>
+</dialog>
+
+<!-- Ambiguous Asset Picker Modal -->
+<dialog id="assetDialog">
+  <div class="modal-head">
+    <h2 class="modal-title" id="assetDialogTitle">Choose Release Asset</h2>
+    <button type="button" class="ghost" data-close="assetDialog">Close</button>
+  </div>
+  <div class="modal-body">
+    <div class="hint">Multiple compatible files were found. Pick the right one for your system — your choice will be remembered for future updates.</div>
+    <div class="radio-list" id="assetDialogList"></div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="assetDialog">Skip</button>
+    <button type="button" class="primary" id="assetConfirmBtn">Use Selected Asset</button>
+  </div>
+</dialog>
+
+<!-- Rollback Modal -->
+<dialog id="rollbackDialog">
+  <div class="modal-head">
+    <h2 class="modal-title" id="rollbackTitle">Rollback Mod</h2>
+    <button type="button" class="ghost" data-close="rollbackDialog">Close</button>
+  </div>
+  <div class="modal-body">
+    <div class="hint">Select a previous backup snapshot to restore.</div>
+    <div class="radio-list" id="rollbackList"></div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="rollbackDialog">Cancel</button>
+    <button type="button" class="primary" id="rollbackConfirmBtn" disabled>Restore Backup</button>
+  </div>
+</dialog>
+
+<!-- Settings Modal -->
+<dialog id="settingsDialog">
+  <div class="modal-head">
+    <h2 class="modal-title">Settings & GitHub Token</h2>
+    <button type="button" class="ghost" data-close="settingsDialog">Close</button>
+  </div>
+  <div class="modal-body">
+    <div class="field">
+      <label for="setThemeSelect">Appearance theme</label>
+      <select id="setThemeSelect">
+        <option value="system">System (Auto)</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </div>
+    <label class="checkbox-row">
+      <input type="checkbox" id="setIncludeDisabled">
+      <span>Include disabled plugins (<code>BepInEx\disabledPlugins</code>)</span>
+    </label>
+    <label class="checkbox-row">
+      <input type="checkbox" id="setAutoHandoff">
+      <span>Auto-migrate GitHub-only mods to NOMM once listed on NOMNOM</span>
+    </label>
+    <div class="field">
+      <label for="setMaxBackups">Max backups kept per mod (1–10)</label>
+      <input type="number" id="setMaxBackups" min="1" max="10" value="3">
+    </div>
+    <div class="field">
+      <label for="setTokenInput">Optional GitHub Personal Access Token (raises limit 60 → 5,000/hr)</label>
+      <input type="password" id="setTokenInput" placeholder="Leave blank to keep existing token">
+      <div class="hint">
+        Status: <strong id="setTokenStatus">Not configured</strong> · Stored only in <code>local\secrets.json</code> (only included in Export Zip if checked).
+        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create free read-only token</a>
+      </div>
+    </div>
+    <div class="row-inline">
+      <button type="button" id="clearTokenBtn" class="danger">Clear Token</button>
+      <button type="button" id="clearCacheBtn">Clear ETag Cache</button>
+    </div>
+    <hr class="settings-divider">
+    <div class="settings-section-title">AI Compatibility Scanner</div>
+    <div class="field">
+      <label for="settingAiProvider">AI Provider</label>
+      <select id="settingAiProvider">
+        <option value="commandcode">Command Code GOAT</option>
+        <option value="google_ai_studio">Google AI Studio (Free Tier)</option>
+        <option value="custom">Custom OpenAI-Compatible</option>
+        <option value="disabled">Disabled (Local Binary Scan Only)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="settingAiBaseUrl">API Base URL</label>
+      <input type="text" id="settingAiBaseUrl" placeholder="https://api.commandcode.ai/provider/v1">
+    </div>
+    <div class="field">
+      <label for="settingAiModelSelect">Model (optional — leave on Auto-pick or choose one)</label>
+      <div class="row-inline">
+        <select id="settingAiModelSelect" style="flex:1">
+          <option value="">Auto-pick (first available)</option>
+          <option value="__custom__">Custom model ID...</option>
+        </select>
+        <button type="button" id="btnLoadAiModels">Load Models</button>
+      </div>
+      <input type="text" id="settingAiModel" placeholder="Enter custom model ID" hidden style="margin-top:6px">
+    </div>
+    <div class="field">
+      <label for="settingAiKey">AI API Key</label>
+      <input type="password" id="settingAiKey" placeholder="Leave blank to keep existing key">
+      <div class="hint">
+        Status: <strong id="setAiKeyStatus">Not configured</strong> · Stored only in <code>local\secrets.json</code> and <strong>never</strong> included in exported zips. Local binary checks still run without a key.
+      </div>
+    </div>
+    <div class="row-inline">
+      <button type="button" id="btnClearAiKey" class="danger">Clear AI Key</button>
+    </div>
+    <div id="settingsNotice" class="notice ok" hidden></div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="settingsDialog">Close</button>
+    <button type="button" class="primary" id="saveSettingsBtn">Save Settings</button>
+  </div>
+</dialog>
+
+<!-- Mod Details Modal -->
+<dialog id="detailsDialog" class="details-dialog">
+  <div class="modal-head">
+    <h2 class="modal-title" id="detailsTitle">Mod Details</h2>
+    <button type="button" class="ghost" data-close="detailsDialog">Close</button>
+  </div>
+  <div class="details-body">
+    <img id="detailsBanner" class="details-banner" alt="" hidden>
+    <div class="details-pad">
+      <div class="details-meta-row" id="detailsMetaRow"></div>
+      <div class="link-row" id="detailsLinks"></div>
+      <div class="tag-row" id="detailsTags"></div>
+      <div id="detailsDesc" style="font-size:13.5px;color:var(--text);"></div>
+      <div id="detailsCompatPanel" class="compat-panel" hidden></div>
+      <div class="details-divider"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <strong style="font-size:13px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">README</strong>
+        <a id="detailsReadmeSource" class="hint" target="_blank" rel="noopener noreferrer" hidden>View on GitHub ↗</a>
+      </div>
+      <div id="detailsReadme" class="readme-box">Loading README...</div>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <span id="detailsInstalledBadge" class="badge installed-ok" hidden>Installed ✓</span>
+    <button type="button" id="btnCheckCompat">Check Compatibility</button>
+    <button type="button" class="ghost" id="btnScanInstalledCompat" hidden>Scan Installed</button>
+    <button type="button" class="danger" id="detailsUninstallBtn" hidden>Uninstall</button>
+    <button type="button" class="primary" id="detailsInstallBtn" hidden>Install Mod</button>
+    <button type="button" data-close="detailsDialog">Close</button>
+  </div>
+</dialog>
+
+<!-- Export Modal -->
+<dialog id="exportDialog">
+  <div class="modal-head">
+    <h2 class="modal-title">Export Clean Zip for Friend</h2>
+    <button type="button" class="ghost" data-close="exportDialog">Close</button>
+  </div>
+  <div class="modal-body">
+    <div class="hint">Creates a portable <code>Erans-Nuclear-Manager-Portable.zip</code> with your scripts and clean settings. Local cache, backups, and logs are always excluded; your GitHub token is only included if you check the box below.</div>
+    <label class="checkbox-row">
+      <input type="checkbox" id="exportIncludeGh">
+      <span>Include my GitHub-only mod list (without local version/cache data)</span>
+    </label>
+    <label class="checkbox-row" id="exportTokenRow" hidden>
+      <input type="checkbox" id="exportIncludeToken">
+      <span>Include my GitHub token (only share with trusted friends)</span>
+    </label>
+    <div id="exportNotice" class="notice ok" hidden></div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="exportDialog">Close</button>
+    <button type="button" class="primary" id="exportConfirmBtn">Create Zip</button>
+  </div>
+</dialog>
+
+<!-- Mod Pack Export / Import Modal -->
+<dialog id="modPackDialog" class="modpack-dialog" aria-labelledby="modPackTitle">
+  <div class="modal-head">
+    <h2 class="modal-title" id="modPackTitle">Share / Import Mod Pack</h2>
+    <button type="button" class="ghost" data-close="modPackDialog">Close</button>
+  </div>
+  <div class="mp-tabs" role="tablist">
+    <button type="button" class="mp-tab active" id="mpTabExport" role="tab" aria-selected="true" aria-controls="mpPaneExport">Export Pack</button>
+    <button type="button" class="mp-tab" id="mpTabImport" role="tab" aria-selected="false" aria-controls="mpPaneImport">Import Pack</button>
+  </div>
+  <div class="modal-body">
+    <div id="mpPaneExport" class="mp-pane" role="tabpanel">
+      <div class="hint">Exports all currently <strong>enabled</strong> managed mods with their exact versions and download links into a tiny <code>.json</code> file you can send in Discord.</div>
+      <div id="mpExportSummary" class="notice" hidden></div>
+      <div id="mpExportList" class="mp-list" hidden></div>
+      <div id="mpExportUnmanaged" class="notice warn" hidden></div>
+    </div>
+
+    <div id="mpPaneImport" class="mp-pane" role="tabpanel" hidden>
+      <div class="hint">Load a friend's mod pack <code>.json</code> file or paste its text below to preview changes before installing.</div>
+      <div class="mp-file-row">
+        <button type="button" id="mpChooseFileBtn">Choose .json File</button>
+        <input type="file" id="mpFileInput" accept=".json,application/json" hidden>
+        <span class="hint" id="mpFileNameLabel">No file selected</span>
+      </div>
+      <div class="field">
+        <label for="mpPasteInput">Mod Pack JSON</label>
+        <textarea id="mpPasteInput" class="mp-textarea" placeholder='Paste mod pack JSON here...'></textarea>
+      </div>
+      <label class="checkbox-row">
+        <input type="checkbox" id="mpDisableOthers" checked>
+        <span>Exact match: disable other enabled mods not in this pack</span>
+      </label>
+      <div class="mp-file-row">
+        <button type="button" id="mpPreviewBtn">Preview Changes</button>
+      </div>
+      <div id="mpImportNotice" class="notice" hidden></div>
+      <div id="mpPreviewBox" class="mp-plan-groups" hidden></div>
+    </div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" data-close="modPackDialog">Close</button>
+    <button type="button" id="mpCopyBtn">Copy JSON</button>
+    <button type="button" class="primary" id="mpDownloadBtn">Download .json</button>
+    <button type="button" class="primary" id="mpApplyBtn" hidden disabled>Apply Mod Pack</button>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  const SESSION_TOKEN = '__SESSION_TOKEN__';
+  const INITIAL_CONFIG = __INITIAL_CONFIG__;
+  const state = {
+    view: 'installed',
+    data: null,
+    config: (INITIAL_CONFIG && typeof INITIAL_CONFIG === 'object') ? INITIAL_CONFIG : {},
+    catalog: null,
+    filter: 'all',
+    search: '',
+    browseFilter: 'all',
+    browseSort: 'popular',
+    browseSearch: '',
+    browseView: 'grid',
+    selectedIds: new Set(),
+    addPreview: null,
+    rollbackModId: null,
+    detailsToken: 0,
+    logHealth: {},
+    compatCache: {},
+    batchCompatAbort: false,
+    batchCompatRunning: false,
+    busy: false
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const asArray = (v) => Array.isArray(v) ? v : (v ? [v] : []);
+  const getConfig = () => (state.data && state.data.config) || state.config || {};
+  if (state.config && state.config.gameDir) {
+    $('gameDirText').textContent = `${state.config.gameDir} · Checking mods...`;
+  }
+
+  function addLog(msg, level = 'info') {
+    const drawer = $('logDrawer');
+    const line = document.createElement('div');
+    line.className = 'log-line' + (level === 'ok' ? ' ok' : level === 'err' ? ' err' : level === 'warn' ? ' warn' : '');
+    const ts = new Date().toLocaleTimeString();
+    line.textContent = `[${ts}] ${msg}`;
+    drawer.prepend(line);
+  }
+
+  function showToast(msg, level = 'info', durationMs = 3400) {
+    const box = $('toastContainer');
+    const el = document.createElement('div');
+    el.className = 'toast' + (level === 'ok' ? ' ok' : level === 'err' ? ' err' : level === 'warn' ? ' warn' : '');
+    el.textContent = msg;
+    box.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, durationMs);
+  }
+
+  function showProgress(text, current = 0, total = 0) {
+    $('progressBanner').hidden = false;
+    $('progressText').textContent = text || 'Working...';
+    const fill = $('progressFill');
+    if (total > 0 && current >= 0) {
+      const pct = Math.min(100, Math.max(2, Math.round((current / total) * 100)));
+      fill.classList.remove('indeterminate');
+      fill.style.width = `${pct}%`;
+      $('progressCount').textContent = `${current} / ${total}`;
+    } else {
+      fill.classList.add('indeterminate');
+      fill.style.width = '';
+      $('progressCount').textContent = '';
+    }
+  }
+
+  function hideProgress() {
+    $('progressBanner').hidden = true;
+    $('progressFill').classList.remove('indeterminate');
+    $('progressFill').style.width = '0%';
+    $('progressCount').textContent = '';
+  }
+
+  async function api(path, options = {}) {
+    const headers = Object.assign({ 'X-Session-Token': SESSION_TOKEN }, options.headers || {});
+    if (options.body && typeof options.body !== 'string') {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+    const resp = await fetch(path, { ...options, headers });
+    const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok && !data.error) data.error = `HTTP ${resp.status}`;
+    return data;
+  }
+
+  async function apiStream(path, options = {}, onProgress = null) {
+    const headers = Object.assign({ 'X-Session-Token': SESSION_TOKEN }, options.headers || {});
+    if (options.body && typeof options.body !== 'string') {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+    const resp = await fetch(path, { ...options, headers });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      return errData;
+    }
+    if (!resp.body || !resp.body.getReader) {
+      return await resp.json();
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let donePayload = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const ev = JSON.parse(trimmed);
+          if (ev.type === 'progress' && onProgress) {
+            onProgress(ev);
+          } else if (ev.type === 'done') {
+            donePayload = ev.data;
+          } else if (ev.type === 'result' || ev.type === 'error') {
+            donePayload = ev;
+          }
+        } catch (_) {}
+      }
+    }
+    const tail = buffer.trim();
+    if (tail && !donePayload) {
+      try {
+        const ev = JSON.parse(tail);
+        if (ev.type === 'done') donePayload = ev.data;
+        else if (ev.type === 'result' || ev.type === 'error') donePayload = ev;
+      } catch (_) {}
+    }
+    return donePayload || { ok: false, error: 'Stream ended unexpectedly.' };
+  }
+
+  function isActionable(mod) {
+    return mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF';
+  }
+
+  function isAutoSelectableUpdate(mod) {
+    return isActionable(mod) && !mod.isCustomBuild;
+  }
+
+  function formatCustomBuildTooltip(m) {
+    const parts = [];
+    if (m.dllPluginName || m.dllPluginVersion) {
+      parts.push(`DLL: ${[m.dllPluginName, m.dllPluginVersion].filter(Boolean).join(' ')}`);
+    }
+    if (m.dllProductVersion) parts.push(`ProductVersion: ${m.dllProductVersion}`);
+    if (m.metaVersion) parts.push(`meta.json: ${m.metaVersion}`);
+    return parts.join('\n') || m.customBuildReason || 'DLL metadata differs from meta.json';
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes) return '';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function renderHeaderAndKpis() {
+    const d = state.data;
+    if (!d) return;
+    $('gameDirText').textContent = `${d.gameDir} · NOMNOM catalog: ${d.nomnomCount} mods`;
+
+    const rl = d.rateLimit || {};
+    const pill = $('rateLimitPill');
+    if (rl.remaining !== null && rl.remaining !== undefined) {
+      pill.textContent = `API: ${rl.remaining}/${rl.limit}`;
+      pill.className = 'pill ' + (rl.remaining === 0 ? 'bad' : rl.remaining < 15 ? 'warn' : 'ok');
+      pill.title = rl.resetAt ? `Resets at ${rl.resetAt}` : '';
+    } else {
+      pill.textContent = d.config.hasToken ? 'API: Token set' : 'API: Ready';
+      pill.className = 'pill';
+    }
+
+    const mods = asArray(d.mods);
+    $('kpiTotal').textContent = mods.length;
+    $('kpiUpdates').textContent = mods.filter(m => m.status === 'UPDATE').length;
+    $('kpiHandoffs').textContent = mods.filter(m => m.status === 'NOMM-HANDOFF').length;
+    $('kpiGithub').textContent = mods.filter(m => m.source === 'GitHub').length;
+  }
+
+  function formatDownloads(n) {
+    const num = Number(n) || 0;
+    if (num >= 1000000) return `${(num / 1000000).toFixed(1)}M`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+    return String(num);
+  }
+
+  function getModDisplayName(m) {
+    return (m.displayName && m.displayName.trim()) ? m.displayName.trim() : m.id;
+  }
+
+  function getFilteredMods() {
+    const mods = state.data ? asArray(state.data.mods) : [];
+    const q = state.search.trim().toLowerCase();
+    const filtered = mods.filter(m => {
+      if (state.filter === 'updates' && m.status !== 'UPDATE') return false;
+      if (state.filter === 'handoffs' && m.status !== 'NOMM-HANDOFF') return false;
+      if (state.filter === 'plugins' && m.location !== 'enabled-plugin') return false;
+      if (state.filter === 'addons' && m.location !== 'enabled-addon') return false;
+      if (state.filter === 'disabled' && m.location !== 'disabled') return false;
+      if (state.filter === 'github' && m.source !== 'GitHub') return false;
+      if (state.filter === 'local' && m.source !== 'Local') return false;
+      if (q) {
+        const hay = `${m.displayName || ''} ${m.id || ''} ${m.authors || ''} ${m.repo || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    // Sort: Updates/Handoffs first, then Enabled A-Z by displayName, then Disabled A-Z
+    const rank = (m) => {
+      if (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF') return 0;
+      if (m.location !== 'disabled') return 1;
+      return 2;
+    };
+    return filtered.sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return getModDisplayName(a).localeCompare(getModDisplayName(b), undefined, { sensitivity: 'base' });
+    });
+  }
+
+  function renderLocationBadge(m) {
+    const span = document.createElement('span');
+    if (m.source === 'Local') {
+      if (m.location === 'disabled') {
+        span.className = 'badge loc dis';
+        span.textContent = 'disabled (Local)';
+      } else {
+        span.className = 'badge loc local';
+        span.textContent = m.type === 'addon' ? 'addon (Local)' : 'plugin (Local)';
+      }
+    } else if (m.source === 'GitHub') {
+      span.className = 'badge loc gh';
+      span.textContent = m.type === 'addon' ? 'addon (GH)' : 'plugin (GH)';
+    } else if (m.location === 'disabled') {
+      span.className = 'badge loc dis';
+      span.textContent = 'disabled';
+    } else if (m.location === 'enabled-addon') {
+      span.className = 'badge loc';
+      span.textContent = 'addon';
+    } else {
+      span.className = 'badge loc';
+      span.textContent = 'plugin';
+    }
+    return span;
+  }
+
+  function renderStatusBadge(m) {
+    const span = document.createElement('span');
+    if (m.status === 'UPDATE') {
+      span.className = 'badge update';
+      span.textContent = m.isPreRelease ? 'UPDATE (pre)' : 'UPDATE';
+    } else if (m.status === 'NOMM-HANDOFF') {
+      span.className = 'badge handoff';
+      span.textContent = 'HANDOFF';
+      span.title = `Ready to migrate to NOMM id: ${m.nomnomId}`;
+    } else if (m.status === 'UP-TO-DATE') {
+      span.className = 'badge current';
+      span.textContent = 'CURRENT';
+    } else if (m.status === 'LOCAL') {
+      span.className = 'badge local';
+      span.textContent = 'LOCAL';
+      span.title = m.kind === 'file' ? 'Local file mod (enable/disable or uninstall here; not auto-updated)' : 'Local folder mod (enable/disable or uninstall here; not auto-updated)';
+    } else if (m.status === 'PINNED') {
+      span.className = 'badge pinned';
+      span.textContent = 'PINNED';
+    } else if (m.status === 'ERROR') {
+      span.className = 'badge error';
+      span.textContent = 'ERROR';
+      span.title = m.error || 'Error checking mod';
+    } else {
+      span.className = 'badge current';
+      span.textContent = m.status;
+    }
+    return span;
+  }
+
+  function renderTable() {
+    const tbody = $('modTableBody');
+    tbody.replaceChildren();
+    const list = getFilteredMods();
+
+    if (list.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 9;
+      td.className = 'empty-state';
+      td.textContent = state.data ? 'No mods match this filter.' : 'Loading...';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      updateSelectionBar();
+      return;
+    }
+
+    list.forEach(m => {
+      const tr = document.createElement('tr');
+      if (state.selectedIds.has(m.id)) tr.classList.add('selected');
+
+      // Checkbox
+      const tdCheck = document.createElement('td');
+      tdCheck.className = 'col-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.disabled = !isActionable(m);
+      cb.checked = state.selectedIds.has(m.id);
+      cb.addEventListener('change', () => {
+        if (cb.checked) state.selectedIds.add(m.id);
+        else state.selectedIds.delete(m.id);
+        tr.classList.toggle('selected', cb.checked);
+        updateSelectionBar();
+      });
+      tdCheck.appendChild(cb);
+      tr.appendChild(tdCheck);
+
+      // Enable / Disable toggle switch
+      const tdTog = document.createElement('td');
+      const swLabel = document.createElement('label');
+      swLabel.className = 'switch';
+      const isEnabled = m.location !== 'disabled';
+      swLabel.title = isEnabled ? 'Enabled in NOMM (click to disable)' : 'Disabled in NOMM (click to enable)';
+      const swInput = document.createElement('input');
+      swInput.type = 'checkbox';
+      swInput.checked = isEnabled;
+      swInput.setAttribute('aria-label', `Toggle ${m.id}`);
+      swInput.addEventListener('change', () => toggleModEnabled(m, swInput));
+      const swSlider = document.createElement('span');
+      swSlider.className = 'slider';
+      swLabel.appendChild(swInput);
+      swLabel.appendChild(swSlider);
+      tdTog.appendChild(swLabel);
+      tr.appendChild(tdTog);
+
+      // Human-readable Mod name + optional thumbnail + subtitle (clickable for details)
+      const tdMod = document.createElement('td');
+      const cellWrap = document.createElement('div');
+      cellWrap.className = 'mod-cell-wrap';
+      const safeImg = sanitizeHttpUrl(m.imageUrl);
+      if (safeImg) {
+        const img = document.createElement('img');
+        img.className = 'row-thumb-sm';
+        img.src = safeImg;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', () => img.remove());
+        cellWrap.appendChild(img);
+      }
+      const clickBtn = document.createElement('button');
+      clickBtn.type = 'button';
+      clickBtn.className = 'mod-clickable';
+      const dName = getModDisplayName(m);
+      const nm = document.createElement('div');
+      nm.className = 'mod-name';
+      nm.textContent = dName;
+      if (m.description) nm.title = m.description;
+      const lh = state.logHealth && state.logHealth[m.id];
+      if (lh && lh.hasRuntimeErrors) {
+        const eb = document.createElement('span');
+        eb.className = 'log-err-badge';
+        eb.textContent = lh.criticalCount > 0 ? 'Crash in log' : 'Log error';
+        eb.title = `Last game launch logged ${lh.errorCount} error(s) for this mod. Click to inspect.`;
+        nm.appendChild(eb);
+      }
+      const compatEntry = getValidCompatEntry(m, true);
+      if (compatEntry) {
+        nm.appendChild(createCompatPill(compatEntry));
+      }
+      clickBtn.appendChild(nm);
+      const subParts = [];
+      if (m.authors) subParts.push(`by ${m.authors}`);
+      if (m.id && m.id.toLowerCase() !== dName.toLowerCase()) subParts.push(m.id);
+      if (m.repo) subParts.push(m.repo);
+      if (subParts.length > 0) {
+        const rp = document.createElement('div');
+        rp.className = 'mod-repo';
+        rp.textContent = subParts.join(' · ');
+        clickBtn.appendChild(rp);
+      }
+      clickBtn.addEventListener('click', () => openModDetails(m, true));
+      cellWrap.appendChild(clickBtn);
+      tdMod.appendChild(cellWrap);
+      tr.appendChild(tdMod);
+
+      // Location
+      const tdLoc = document.createElement('td');
+      tdLoc.appendChild(renderLocationBadge(m));
+      tr.appendChild(tdLoc);
+
+      // Versions
+      const tdInst = document.createElement('td');
+      tdInst.className = 'col-ver';
+      const verSpan = document.createElement('span');
+      verSpan.textContent = m.installedVersion || '-';
+      tdInst.appendChild(verSpan);
+      if (m.isCustomBuild) {
+        const cbBadge = document.createElement('span');
+        cbBadge.className = 'badge custom-build';
+        cbBadge.textContent = 'Custom build';
+        const tip = formatCustomBuildTooltip(m);
+        cbBadge.title = tip;
+        tdInst.title = tip;
+        tdInst.appendChild(cbBadge);
+      }
+      tr.appendChild(tdInst);
+
+      const tdNom = document.createElement('td');
+      tdNom.className = 'col-ver';
+      tdNom.textContent = m.nomnomVersion || '-';
+      tr.appendChild(tdNom);
+
+      const tdGh = document.createElement('td');
+      tdGh.className = 'col-ver' + (m.status === 'UPDATE' ? ' ahead' : '');
+      tdGh.textContent = m.githubVersion || '-';
+      tr.appendChild(tdGh);
+
+      // Status
+      const tdStatus = document.createElement('td');
+      tdStatus.appendChild(renderStatusBadge(m));
+      tr.appendChild(tdStatus);
+
+      // Actions
+      const tdAct = document.createElement('td');
+      const actWrap = document.createElement('div');
+      actWrap.className = 'row-actions';
+
+      if (m.source !== 'Local') {
+        const pinBtn = document.createElement('button');
+        pinBtn.type = 'button';
+        pinBtn.className = 'icon-btn' + (m.isPinned ? ' active' : '');
+        pinBtn.textContent = m.isPinned ? 'Unpin' : 'Pin';
+        pinBtn.title = m.isPinned ? 'Unpin mod' : 'Pin mod to skip updates';
+        pinBtn.addEventListener('click', () => togglePin(m));
+        actWrap.appendChild(pinBtn);
+
+        const preBtn = document.createElement('button');
+        preBtn.type = 'button';
+        preBtn.className = 'icon-btn' + (m.includePrereleases ? ' active-pre' : '');
+        preBtn.textContent = 'Pre';
+        preBtn.title = m.includePrereleases ? 'Pre-releases enabled (click to disable)' : 'Track stable only (click to enable pre-releases)';
+        preBtn.addEventListener('click', () => togglePre(m));
+        actWrap.appendChild(preBtn);
+      }
+
+      if (m.backupCount > 0) {
+        const rbBtn = document.createElement('button');
+        rbBtn.type = 'button';
+        rbBtn.className = 'icon-btn';
+        rbBtn.textContent = 'Rollback';
+        rbBtn.title = `${m.backupCount} backup(s) available`;
+        rbBtn.addEventListener('click', () => openRollback(m));
+        actWrap.appendChild(rbBtn);
+      }
+
+      if (m.source === 'GitHub') {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'icon-btn danger-text';
+        rmBtn.textContent = 'Remove';
+        rmBtn.addEventListener('click', () => removeGhMod(m));
+        actWrap.appendChild(rmBtn);
+      }
+
+      tdAct.appendChild(actWrap);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    });
+
+    updateSelectionBar();
+    updateCheckAllUncheckedBtn();
+  }
+
+  function updateSelectionBar() {
+    const count = state.selectedIds.size;
+    $('selectionText').textContent = `${count} selected`;
+    $('updateSelectedBtn').disabled = state.busy || count === 0;
+    const actionableVisible = getFilteredMods().filter(isAutoSelectableUpdate);
+    $('selectAllBox').checked = actionableVisible.length > 0 && actionableVisible.every(m => state.selectedIds.has(m.id));
+  }
+
+  async function toggleModEnabled(m, inputEl) {
+    const wantEnabled = inputEl.checked;
+    inputEl.disabled = true;
+    try {
+      const res = await api('/api/mod/toggle', {
+        method: 'POST',
+        body: { id: m.id, enabled: wantEnabled }
+      });
+      if (!res.ok) {
+        inputEl.checked = !wantEnabled;
+        addLog(`Toggle failed for ${m.id}: ${res.error}`, 'err');
+        showToast(res.error, 'err', 4800);
+        return;
+      }
+      m.location = res.location;
+      addLog(res.message, 'ok');
+      showToast(res.message, 'ok');
+      renderTable();
+    } catch (err) {
+      inputEl.checked = !wantEnabled;
+      showToast(`Toggle error: ${err.message}`, 'err', 4500);
+    } finally {
+      inputEl.disabled = false;
+    }
+  }
+
+  const THEME_KEY = 'nomm_updater_theme';
+  function getSavedTheme() {
+    try {
+      const v = localStorage.getItem(THEME_KEY);
+      return (v === 'light' || v === 'dark') ? v : 'system';
+    } catch (_) { return 'system'; }
+  }
+  function applyTheme(mode) {
+    const val = (mode === 'light' || mode === 'dark') ? mode : 'system';
+    if (val === 'system') {
+      document.documentElement.removeAttribute('data-theme');
+    } else {
+      document.documentElement.setAttribute('data-theme', val);
+    }
+    try { localStorage.setItem(THEME_KEY, val); } catch (_) {}
+  }
+  applyTheme(getSavedTheme());
+
+  async function refreshStatus(opts = {}) {
+    if (state.busy && !opts.force) return;
+    state.busy = true;
+    $('refreshBtn').disabled = true;
+    $('refreshBtn').textContent = 'Checking...';
+    showProgress('Fetching NOMNOM catalog...', 0, 0);
+    addLog('Checking NOMNOM catalog and GitHub releases...');
+    try {
+      const res = await apiStream('/api/status/stream', {}, (ev) => {
+        showProgress(ev.message, ev.current, ev.total);
+      });
+      if (!res.ok) {
+        addLog(`Status check failed: ${res.error}`, 'err');
+        showToast(`Check failed: ${res.error}`, 'err', 4500);
+        return;
+      }
+      res.mods = asArray(res.mods);
+      res.unmanaged = asArray(res.unmanaged);
+      state.data = res;
+      // Keep selection only for still-actionable mods
+      const validIds = new Set(res.mods.filter(isActionable).map(m => m.id));
+      state.selectedIds = new Set([...state.selectedIds].filter(id => validIds.has(id)));
+      renderHeaderAndKpis();
+      renderTable();
+      updateNavCounts();
+      fetchLogHealth();
+      fetchCompatCache();
+      if (state.view === 'browse' && state.catalog) renderCatalog();
+      const updCount = res.mods.filter(m => m.status === 'UPDATE').length;
+      const handCount = res.mods.filter(m => m.status === 'NOMM-HANDOFF').length;
+      const summaryMsg = `Checked ${res.mods.length} mod(s): ${updCount} update(s), ${handCount} handoff(s).`;
+      addLog(summaryMsg, 'ok');
+      showToast(summaryMsg, 'ok');
+    } catch (e) {
+      addLog(`Connection error: ${e.message}`, 'err');
+      showToast(`Connection error: ${e.message}`, 'err', 4500);
+    } finally {
+      state.busy = false;
+      $('refreshBtn').disabled = false;
+      $('refreshBtn').textContent = 'Refresh';
+      hideProgress();
+      updateSelectionBar();
+    }
+  }
+
+  async function runUpdates(items) {
+    if (state.busy || items.length === 0) return;
+    state.busy = true;
+    $('updateSelectedBtn').disabled = true;
+    $('updateSelectedBtn').textContent = 'Updating...';
+    $('logDrawer').classList.add('open');
+    showProgress(`Starting update for ${items.length} mod(s)...`, 0, items.length);
+    let shouldRefresh = false;
+    try {
+      const res = await apiStream('/api/update/stream', { method: 'POST', body: { items } }, (ev) => {
+        showProgress(ev.message, ev.current, ev.total);
+      });
+      if (!res.ok) {
+        addLog(`Update failed: ${res.error}`, 'err');
+        showToast(`Update failed: ${res.error}`, 'err', 4500);
+        return;
+      }
+      let needsPicker = null;
+      let okCount = 0;
+      for (const r of asArray(res.results)) {
+        if (r.ok) {
+          okCount++;
+          addLog(r.message, 'ok');
+          state.selectedIds.delete(r.id);
+        } else if (r.needsAssetSelection) {
+          needsPicker = r;
+          addLog(`Multiple assets found for ${r.id} — awaiting selection.`, 'warn');
+        } else {
+          addLog(`${r.id}: ${r.error}`, 'err');
+          showToast(`${r.id}: ${r.error}`, 'err', 4800);
+        }
+      }
+      if (okCount > 0) showToast(`Finished updating ${okCount} mod(s)!`, 'ok');
+      if (needsPicker) {
+        openAssetPicker(needsPicker);
+      } else {
+        // Refresh once after ALL operations in the batch have completed
+        shouldRefresh = true;
+      }
+    } finally {
+      state.busy = false;
+      hideProgress();
+      $('updateSelectedBtn').textContent = 'Update / Migrate Selected';
+      updateSelectionBar();
+    }
+    if (shouldRefresh) {
+      await refreshStatus();
+    }
+  }
+
+  function openAssetPicker(info) {
+    $('assetDialogTitle').textContent = `Choose Asset for ${info.id} (${info.version})`;
+    const list = $('assetDialogList');
+    list.replaceChildren();
+    asArray(info.candidates).forEach((c, idx) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'radio-card';
+      const r = document.createElement('input');
+      r.type = 'radio';
+      r.name = 'pickerAsset';
+      r.value = c.name;
+      if (c.recommended || idx === 0) r.checked = true;
+      lbl.appendChild(r);
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = c.name;
+      lbl.appendChild(nameSpan);
+      if (c.recommended) {
+        const rec = document.createElement('span');
+        rec.className = 'badge rec';
+        rec.textContent = 'Recommended';
+        lbl.appendChild(rec);
+      }
+      const sz = document.createElement('span');
+      sz.className = 'meta';
+      sz.textContent = formatBytes(c.size);
+      lbl.appendChild(sz);
+      list.appendChild(lbl);
+    });
+    $('assetConfirmBtn').onclick = () => {
+      const chosen = list.querySelector('input[name="pickerAsset"]:checked');
+      $('assetDialog').close();
+      if (chosen) {
+        const modObj = state.data ? asArray(state.data.mods).find(m => m.id === info.id) : null;
+        runUpdates([{ id: info.id, assetName: chosen.value, confirmCustomBuild: Boolean(modObj && modObj.isCustomBuild) }]);
+      }
+    };
+    $('assetDialog').showModal();
+  }
+
+  async function togglePin(m) {
+    const res = await api('/api/mod/pin', { method: 'POST', body: { id: m.id, pinned: !m.isPinned } });
+    if (res.ok) {
+      const msg = `${res.pinned ? 'Pinned' : 'Unpinned'} ${m.id}.`;
+      addLog(msg, 'ok');
+      showToast(msg, 'ok');
+      await refreshStatus();
+    }
+  }
+
+  async function togglePre(m) {
+    const res = await api('/api/mod/prerelease', {
+      method: 'POST',
+      body: { id: m.id, source: m.source, includePrereleases: !m.includePrereleases }
+    });
+    if (res.ok) {
+      const msg = `Pre-releases ${res.includePrereleases ? 'enabled' : 'disabled'} for ${m.id}.`;
+      addLog(msg, 'ok');
+      showToast(msg, 'ok');
+      await refreshStatus();
+    }
+  }
+
+  async function removeGhMod(m) {
+    const ok = confirm(`Remove GitHub-only mod "${m.id}" from tracking?\n\nIts mod files will be kept in BepInEx.`);
+    if (!ok) return;
+    const res = await api('/api/mod/remove', { method: 'POST', body: { id: m.id, deleteFiles: false } });
+    if (res.ok) {
+      const msg = `Removed ${m.id} from GitHub-only tracking.`;
+      addLog(msg, 'ok');
+      showToast(msg, 'ok');
+      await refreshStatus();
+    }
+  }
+
+  async function openRollback(m) {
+    state.rollbackModId = m.id;
+    $('rollbackTitle').textContent = `Rollback ${m.id}`;
+    const list = $('rollbackList');
+    list.replaceChildren();
+    $('rollbackConfirmBtn').disabled = true;
+    const res = await api(`/api/backups?id=${encodeURIComponent(m.id)}`);
+    const backups = asArray(res.backups);
+    if (!res.ok || !backups.length) {
+      const p = document.createElement('div');
+      p.className = 'hint';
+      p.textContent = 'No backups found.';
+      list.appendChild(p);
+    } else {
+      backups.forEach((b, idx) => {
+        const lbl = document.createElement('label');
+        lbl.className = 'radio-card';
+        const r = document.createElement('input');
+        r.type = 'radio';
+        r.name = 'rbSnap';
+        r.value = b.name;
+        if (idx === 0) r.checked = true;
+        lbl.appendChild(r);
+        const s = document.createElement('span');
+        s.textContent = b.createdAt;
+        lbl.appendChild(s);
+        const mta = document.createElement('span');
+        mta.className = 'meta';
+        mta.textContent = b.name;
+        lbl.appendChild(mta);
+        list.appendChild(lbl);
+      });
+      $('rollbackConfirmBtn').disabled = false;
+    }
+    $('rollbackDialog').showModal();
+  }
+
+  function updateNavCounts() {
+    if (state.data) {
+      $('navInstalledBtn').textContent = `Installed (${asArray(state.data.mods).length})`;
+      if (state.data.nomnomCount) {
+        $('navBrowseBtn').textContent = `Browse Mods (${state.data.nomnomCount})`;
+      }
+    }
+    if (state.catalog) {
+      $('navBrowseBtn').textContent = `Browse Mods (${state.catalog.length})`;
+    }
+  }
+
+  function switchView(view) {
+    state.view = view;
+    const isBrowse = view === 'browse';
+    $('navInstalledBtn').classList.toggle('active', !isBrowse);
+    $('navBrowseBtn').classList.toggle('active', isBrowse);
+    $('installedView').hidden = isBrowse;
+    $('browseView').hidden = !isBrowse;
+    $('installedFooter').hidden = isBrowse;
+    if (isBrowse) {
+      if (!state.catalog) loadCatalog();
+      else renderCatalog();
+    }
+  }
+
+  async function loadCatalog(force = false) {
+    if (state.catalog && !force) { renderCatalog(); return; }
+    $('browseStatus').hidden = false;
+    $('browseStatus').textContent = 'Loading NOMNOM catalog...';
+    $('catalogGrid').replaceChildren();
+    try {
+      const res = await api('/api/catalog');
+      if (!res.ok) {
+        $('browseStatus').textContent = `Failed to load catalog: ${res.error}`;
+        return;
+      }
+      state.catalog = asArray(res.items).map(it => ({
+        ...it,
+        tags: asArray(it.tags),
+        dependencies: asArray(it.dependencies)
+      }));
+      updateNavCounts();
+      renderCatalog();
+    } catch (err) {
+      $('browseStatus').textContent = `Error loading catalog: ${err.message}`;
+    }
+  }
+
+  function getInstalledIdSet() {
+    const s = new Set();
+    if (state.data) {
+      asArray(state.data.mods).forEach(m => {
+        s.add((m.id || '').toLowerCase());
+        if (m.nomnomId) s.add(m.nomnomId.toLowerCase());
+      });
+    }
+    if (state.catalog) {
+      state.catalog.forEach(c => {
+        if (c.installed) s.add((c.id || '').toLowerCase());
+      });
+    }
+    return s;
+  }
+
+  const BROWSE_VIEW_KEY = 'nomm_updater_browse_view';
+  function getSavedBrowseView() {
+    try {
+      return localStorage.getItem(BROWSE_VIEW_KEY) === 'list' ? 'list' : 'grid';
+    } catch (_) { return 'grid'; }
+  }
+  function setBrowseView(mode) {
+    state.browseView = mode === 'list' ? 'list' : 'grid';
+    $('browseViewGrid').classList.toggle('active', state.browseView === 'grid');
+    $('browseViewList').classList.toggle('active', state.browseView === 'list');
+    try { localStorage.setItem(BROWSE_VIEW_KEY, state.browseView); } catch (_) {}
+    if (state.catalog) renderCatalog();
+  }
+  state.browseView = getSavedBrowseView();
+  $('browseViewGrid').classList.toggle('active', state.browseView === 'grid');
+  $('browseViewList').classList.toggle('active', state.browseView === 'list');
+
+  function sanitizeHttpUrl(rawUrl, baseUrl = '') {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+      const resolved = baseUrl ? new URL(rawUrl.trim(), baseUrl) : new URL(rawUrl.trim());
+      if (resolved.protocol === 'https:' || resolved.protocol === 'http:') {
+        return resolved.href;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function getMonogram(name) {
+    const words = String(name || '?').trim().split(/[\s_-]+/).filter(Boolean);
+    if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+    return String(name || '?').slice(0, 2).toUpperCase();
+  }
+
+  const ALLOWED_HTML_TAGS = new Set([
+    'p', 'div', 'span', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'strong', 'b', 'em', 'i', 'u', 's', 'del', 'code', 'pre',
+    'kbd', 'sub', 'sup', 'br', 'hr', 'blockquote', 'ul', 'ol',
+    'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td',
+    'details', 'summary', 'a', 'img', 'center'
+  ]);
+  const DROP_HTML_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'svg', 'math', 'noscript', 'template']);
+
+  function toGitHubBlobBase(rawBaseUrl) {
+    const m = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.*)$/.exec(rawBaseUrl || '');
+    if (m) return `https://github.com/${m[1]}/${m[2]}/blob/${m[3]}/${m[4]}`;
+    return rawBaseUrl || '';
+  }
+
+  function cloneSafeHtmlNode(node, rawBaseUrl) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return document.createTextNode(node.nodeValue || '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const tag = node.tagName.toLowerCase();
+    if (DROP_HTML_TAGS.has(tag)) return null;
+
+    if (!ALLOWED_HTML_TAGS.has(tag)) {
+      const frag = document.createDocumentFragment();
+      for (const child of Array.from(node.childNodes)) {
+        const cloned = cloneSafeHtmlNode(child, rawBaseUrl);
+        if (cloned) frag.appendChild(cloned);
+      }
+      return frag;
+    }
+
+    const el = document.createElement(tag === 'center' ? 'div' : tag);
+    if (tag === 'center') el.style.textAlign = 'center';
+
+    const align = (node.getAttribute('align') || '').trim().toLowerCase();
+    if (align === 'left' || align === 'center' || align === 'right') {
+      el.style.textAlign = align;
+    }
+
+    if (tag === 'a') {
+      const rawHref = node.getAttribute('href') || '';
+      // Resolve relative .md/.html links to GitHub blob viewer when possible
+      const base = (/\.md([?#]|$)/i.test(rawHref) && !/^https?:/i.test(rawHref)) ? toGitHubBlobBase(rawBaseUrl) : rawBaseUrl;
+      const safeHref = sanitizeHttpUrl(rawHref, base);
+      if (safeHref) {
+        el.href = safeHref;
+        el.target = '_blank';
+        el.rel = 'noopener noreferrer';
+      }
+    } else if (tag === 'img') {
+      const safeSrc = sanitizeHttpUrl(node.getAttribute('src') || '', rawBaseUrl);
+      if (!safeSrc) return null;
+      el.src = safeSrc;
+      el.alt = node.getAttribute('alt') || '';
+      el.loading = 'lazy';
+      el.referrerPolicy = 'no-referrer';
+      const w = parseInt(node.getAttribute('width') || '', 10);
+      if (Number.isFinite(w) && w > 0 && w <= 2000) {
+        el.style.width = `${w}px`;
+        el.style.maxWidth = '100%';
+        el.style.height = 'auto';
+      }
+      el.addEventListener('error', () => el.remove());
+      return el;
+    } else if (tag === 'details' && node.hasAttribute('open')) {
+      el.open = true;
+    } else if ((tag === 'th' || tag === 'td') && node.hasAttribute('colspan')) {
+      const cs = parseInt(node.getAttribute('colspan') || '', 10);
+      if (Number.isFinite(cs) && cs > 1 && cs <= 20) el.colSpan = cs;
+    }
+
+    for (const child of Array.from(node.childNodes)) {
+      const cloned = cloneSafeHtmlNode(child, rawBaseUrl);
+      if (cloned) el.appendChild(cloned);
+    }
+    return el;
+  }
+
+  function appendSafeHtml(parent, htmlStr, rawBaseUrl) {
+    const normalized = String(htmlStr || '').replace(/<\/\s*br\s*>/gi, '<br>');
+    const doc = new DOMParser().parseFromString(normalized, 'text/html');
+    for (const child of Array.from(doc.body.childNodes)) {
+      const cloned = cloneSafeHtmlNode(child, rawBaseUrl);
+      if (cloned) parent.appendChild(cloned);
+    }
+  }
+
+  function appendTextOrSafeHtml(parent, text, rawBaseUrl) {
+    if (!text) return;
+    if (/<\/?[a-zA-Z][^>]*>/.test(text)) {
+      appendSafeHtml(parent, text, rawBaseUrl);
+    } else {
+      parent.appendChild(document.createTextNode(text));
+    }
+  }
+
+  function appendInlineMarkdown(parent, text, rawBaseUrl, refMap) {
+    // Supports [![alt](img)](href), [![alt][imgRef]](href|linkRef), ![alt](img), ![alt][ref],
+    // [label](url), [label][ref], `code`, **bold** (recursive), *italic* (recursive), and safe inline HTML.
+    const lookupRef = (id) => (refMap && id) ? (refMap.get(String(id).trim().toLowerCase()) || '') : '';
+    const tokenRe = /\[!\[([^\]]*)\](?:\(([^)\s]+)\)|\[([^\]]+)\])\](?:\(([^)\s]+)\)|\[([^\]]+)\])|!\[([^\]]*)\](?:\(([^)\s]+)\)|\[([^\]]+)\])|\[([^\]]+)\](?:\(([^)\s]+)\)|\[([^\]]+)\])|`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\n]+)\*/g;
+    let last = 0;
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      if (match.index > last) {
+        appendTextOrSafeHtml(parent, text.slice(last, match.index), rawBaseUrl);
+      }
+      if (match[1] !== undefined) {
+        // Linked badge image: [![alt](img|ref)](href|ref)
+        const rawImg = match[2] !== undefined ? match[2] : lookupRef(match[3]);
+        const rawHref = match[4] !== undefined ? match[4] : lookupRef(match[5]);
+        const imgSrc = sanitizeHttpUrl(rawImg, rawBaseUrl);
+        const href = sanitizeHttpUrl(rawHref, rawBaseUrl);
+        const buildImg = () => {
+          const img = document.createElement('img');
+          img.src = imgSrc;
+          img.alt = match[1];
+          img.loading = 'lazy';
+          img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', () => img.remove());
+          return img;
+        };
+        if (href && imgSrc) {
+          const a = document.createElement('a');
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.appendChild(buildImg());
+          parent.appendChild(a);
+        } else if (imgSrc) {
+          parent.appendChild(buildImg());
+        } else if (href) {
+          const a = document.createElement('a');
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = match[1] || rawHref;
+          parent.appendChild(a);
+        }
+      } else if (match[6] !== undefined) {
+        // Standalone image: ![alt](img|ref)
+        const rawImg = match[7] !== undefined ? match[7] : lookupRef(match[8]);
+        const imgSrc = sanitizeHttpUrl(rawImg, rawBaseUrl);
+        if (imgSrc) {
+          const img = document.createElement('img');
+          img.src = imgSrc;
+          img.alt = match[6];
+          img.loading = 'lazy';
+          img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', () => img.remove());
+          parent.appendChild(img);
+        }
+      } else if (match[9] !== undefined) {
+        // Link: [label](url|ref)
+        const rawHref = match[10] !== undefined ? match[10] : lookupRef(match[11]);
+        const href = sanitizeHttpUrl(rawHref, rawBaseUrl);
+        if (href) {
+          const a = document.createElement('a');
+          a.href = href;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          appendInlineMarkdown(a, match[9], rawBaseUrl, refMap);
+          parent.appendChild(a);
+        } else {
+          appendInlineMarkdown(parent, match[9], rawBaseUrl, refMap);
+        }
+      } else if (match[12] !== undefined) {
+        const code = document.createElement('code');
+        code.textContent = match[12];
+        parent.appendChild(code);
+      } else if (match[13] !== undefined) {
+        const strong = document.createElement('strong');
+        appendInlineMarkdown(strong, match[13], rawBaseUrl, refMap);
+        parent.appendChild(strong);
+      } else if (match[14] !== undefined) {
+        const em = document.createElement('em');
+        appendInlineMarkdown(em, match[14], rawBaseUrl, refMap);
+        parent.appendChild(em);
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < text.length) {
+      appendTextOrSafeHtml(parent, text.slice(last), rawBaseUrl);
+    }
+  }
+
+  function splitTableRow(line) {
+    let s = line.trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|')) s = s.slice(0, -1);
+    return s.split('|').map(c => c.trim());
+  }
+
+  function isTableSeparatorLine(line) {
+    const s = line.trim();
+    if (!s.includes('-')) return false;
+    return /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(s) || /^\|\s*:?-{3,}:?\s*\|$/.test(s);
+  }
+
+  function parseTableAlignments(sepLine) {
+    return splitTableRow(sepLine).map(cell => {
+      const l = cell.startsWith(':');
+      const r = cell.endsWith(':');
+      if (l && r) return 'center';
+      if (r) return 'right';
+      return 'left';
+    });
+  }
+
+  function isHtmlBlockStart(trimmed) {
+    return /^<\/?(?:p|div|center|h[1-6]|details|summary|table|img|hr|br|figure|picture)(?=[\s>/]|$)/i.test(trimmed);
+  }
+
+  function renderSafeMarkdown(container, mdText, rawBaseUrl) {
+    container.replaceChildren();
+    // Strip HTML comments outside code blocks safely
+    const preCleaned = String(mdText || '').replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
+    const rawLines = preCleaned.split('\n');
+
+    // First pass: collect reference link definitions ([id]: https://...)
+    const refMap = new Map();
+    const lines = [];
+    for (const ln of rawLines) {
+      const defMatch = /^\s*\[([^\]]+)\]:\s*(\S+)/.exec(ln);
+      if (defMatch) {
+        refMap.set(defMatch[1].trim().toLowerCase(), defMatch[2].trim());
+        continue;
+      }
+      lines.push(ln);
+    }
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) { i++; continue; }
+
+      // Fenced code block
+      if (trimmed.startsWith('```')) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        i++; // closing fence
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.textContent = codeLines.join('\n');
+        pre.appendChild(code);
+        container.appendChild(pre);
+        continue;
+      }
+
+      // Embedded HTML block (<p align="center">, <h1 align="center">, <img>, <details>, <table>, etc.)
+      if (isHtmlBlockStart(trimmed)) {
+        const htmlLines = [];
+        const openTagMatch = /^<(details|table|div|center|figure)\b/i.exec(trimmed);
+        const closeRe = openTagMatch ? new RegExp(`</\\s*${openTagMatch[1]}\\s*>`, 'i') : null;
+        while (i < lines.length) {
+          const cur = lines[i];
+          const curTrim = cur.trim();
+          if (!curTrim && !closeRe) break;
+          htmlLines.push(cur);
+          i++;
+          if (closeRe && closeRe.test(curTrim)) break;
+        }
+        appendSafeHtml(container, htmlLines.join('\n'), rawBaseUrl);
+        continue;
+      }
+
+      // GFM Table
+      if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+        const headers = splitTableRow(trimmed);
+        const aligns = parseTableAlignments(lines[i + 1]);
+        i += 2;
+        const wrap = document.createElement('div');
+        wrap.className = 'readme-table-wrap';
+        const table = document.createElement('table');
+        const thead = document.createElement('thead');
+        const headTr = document.createElement('tr');
+        headers.forEach((hText, idx) => {
+          const th = document.createElement('th');
+          if (aligns[idx] && aligns[idx] !== 'left') th.style.textAlign = aligns[idx];
+          appendInlineMarkdown(th, hText, rawBaseUrl, refMap);
+          headTr.appendChild(th);
+        });
+        thead.appendChild(headTr);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        while (i < lines.length) {
+          const rowTrim = lines[i].trim();
+          if (!rowTrim || !rowTrim.includes('|')) break;
+          const cells = splitTableRow(rowTrim);
+          const tr = document.createElement('tr');
+          const colCount = Math.max(headers.length, cells.length);
+          for (let c = 0; c < colCount; c++) {
+            const td = document.createElement('td');
+            if (aligns[c] && aligns[c] !== 'left') td.style.textAlign = aligns[c];
+            appendInlineMarkdown(td, cells[c] || '', rawBaseUrl, refMap);
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          i++;
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        container.appendChild(wrap);
+        continue;
+      }
+
+      // Headings
+      const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (hMatch) {
+        const lvl = hMatch[1].length;
+        const h = document.createElement(`h${lvl}`);
+        appendInlineMarkdown(h, hMatch[2].replace(/#+\s*$/, '').trim(), rawBaseUrl, refMap);
+        container.appendChild(h);
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^([-*_])\1{2,}$/.test(trimmed)) {
+        container.appendChild(document.createElement('hr'));
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (trimmed.startsWith('>')) {
+        const bq = document.createElement('blockquote');
+        while (i < lines.length && lines[i].trim().startsWith('>')) {
+          const p = document.createElement('p');
+          appendInlineMarkdown(p, lines[i].trim().replace(/^>\s?/, ''), rawBaseUrl, refMap);
+          bq.appendChild(p);
+          i++;
+        }
+        container.appendChild(bq);
+        continue;
+      }
+
+      // Unordered list
+      if (/^[-*+]\s+/.test(trimmed)) {
+        const ul = document.createElement('ul');
+        while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+          const li = document.createElement('li');
+          appendInlineMarkdown(li, lines[i].trim().replace(/^[-*+]\s+/, ''), rawBaseUrl, refMap);
+          ul.appendChild(li);
+          i++;
+        }
+        container.appendChild(ul);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const ol = document.createElement('ol');
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          const li = document.createElement('li');
+          appendInlineMarkdown(li, lines[i].trim().replace(/^\d+\.\s+/, ''), rawBaseUrl, refMap);
+          ol.appendChild(li);
+          i++;
+        }
+        container.appendChild(ol);
+        continue;
+      }
+
+      // Paragraph
+      const pLines = [];
+      while (i < lines.length) {
+        const t = lines[i].trim();
+        if (!t || t.startsWith('```') || isHtmlBlockStart(t) || /^(#{1,4})\s+/.test(t) || /^[-*+]\s+/.test(t) || /^\d+\.\s+/.test(t) || t.startsWith('>') || /^([-*_])\1{2,}$/.test(t)) break;
+        if (t.includes('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) break;
+        pLines.push(t);
+        i++;
+      }
+      const pText = pLines.join(' ');
+      if (pText) {
+        const p = document.createElement('p');
+        const hasMdInline = /(!?\[[^\]]+\][(\[])|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)/.test(pText);
+        if (!hasMdInline && /<\/?[a-zA-Z][^>]*>/.test(pText)) {
+          appendSafeHtml(p, pText, rawBaseUrl);
+        } else {
+          appendInlineMarkdown(p, pText, rawBaseUrl, refMap);
+        }
+        container.appendChild(p);
+      }
+    }
+    if (container.childElementCount === 0) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = 'README is empty.';
+      container.appendChild(p);
+    }
+  }
+
+  async function openModDetails(mod, isFromInstalled = false) {
+    const reqToken = ++state.detailsToken;
+    const dName = getModDisplayName(mod);
+    $('detailsTitle').textContent = dName;
+
+    const banner = $('detailsBanner');
+    const safeImg = sanitizeHttpUrl(mod.imageUrl);
+    if (safeImg) {
+      banner.src = safeImg;
+      banner.hidden = false;
+      banner.onerror = () => { banner.hidden = true; };
+    } else {
+      banner.hidden = true;
+      banner.removeAttribute('src');
+    }
+
+    const metaRow = $('detailsMetaRow');
+    metaRow.replaceChildren();
+    const typeBadge = document.createElement('span');
+    typeBadge.className = 'badge loc' + (mod.type === 'addon' ? ' gh' : '');
+    typeBadge.textContent = mod.type === 'addon' ? 'Blueprinter Addon' : 'Plugin';
+    metaRow.appendChild(typeBadge);
+
+    if (mod.source === 'Local') {
+      const locBadge = document.createElement('span');
+      locBadge.className = 'badge local';
+      locBadge.textContent = mod.kind === 'file' ? 'Local (file)' : 'Local (folder)';
+      metaRow.appendChild(locBadge);
+    }
+
+    if (mod.isClientOrServer) {
+      const cs = document.createElement('span');
+      cs.className = 'badge loc';
+      cs.textContent = mod.isClientOrServer;
+      metaRow.appendChild(cs);
+    }
+    if (mod.isAiAssisted && mod.isAiAssisted.toLowerCase() === 'true') {
+      const ai = document.createElement('span');
+      ai.className = 'badge pinned';
+      ai.textContent = 'AI-Assisted';
+      metaRow.appendChild(ai);
+    }
+    if (mod.isCustomBuild) {
+      const cb = document.createElement('span');
+      cb.className = 'badge custom-build';
+      cb.textContent = 'Custom build';
+      cb.title = formatCustomBuildTooltip(mod);
+      metaRow.appendChild(cb);
+    }
+    const infoParts = [];
+    if (mod.authors) infoParts.push(`by ${mod.authors}`);
+    if (mod.contributors) infoParts.push(`Contributors: ${mod.contributors}`);
+    if (mod.downloadCount > 0) infoParts.push(`${formatDownloads(mod.downloadCount)} downloads`);
+    const verText = mod.version || mod.installedVersion || mod.nomnomVersion;
+    if (verText) infoParts.push(`v${verText}`);
+    if (mod.isCustomBuild) {
+      const dllTag = [mod.dllPluginName, mod.dllPluginVersion].filter(Boolean).join(' ');
+      if (dllTag) infoParts.push(`DLL: ${dllTag}`);
+      if (mod.dllProductVersion) infoParts.push(`ProductVersion: ${mod.dllProductVersion}`);
+      if (mod.metaVersion) infoParts.push(`meta.json: ${mod.metaVersion}`);
+    }
+    if (mod.gameVersion) infoParts.push(`Game ${mod.gameVersion}`);
+    if (infoParts.length > 0) {
+      const s = document.createElement('span');
+      s.textContent = infoParts.join(' · ');
+      metaRow.appendChild(s);
+    }
+
+    // Links
+    const linksRow = $('detailsLinks');
+    linksRow.replaceChildren();
+    const seenUrls = new Set();
+    const addLink = (label, rawUrl) => {
+      const safe = sanitizeHttpUrl(rawUrl);
+      if (!safe || seenUrls.has(safe.toLowerCase())) return;
+      seenUrls.add(safe.toLowerCase());
+      const a = document.createElement('a');
+      a.className = 'link-pill';
+      a.href = safe;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = `${label} ↗`;
+      linksRow.appendChild(a);
+    };
+    if (mod.repo) {
+      addLink('GitHub Repo', `https://github.com/${mod.repo}`);
+      addLink('Releases', `https://github.com/${mod.repo}/releases`);
+    }
+    let infoReadmeUrl = '';
+    asArray(mod.urls).forEach(u => {
+      if (!u || !u.url) return;
+      if (!infoReadmeUrl && /readme|info/i.test(u.name || '')) infoReadmeUrl = u.url;
+      addLink(u.name || 'Link', u.url);
+    });
+    linksRow.hidden = linksRow.childElementCount === 0;
+
+    // Tags
+    const tagsRow = $('detailsTags');
+    tagsRow.replaceChildren();
+    asArray(mod.tags).filter(t => t && t.toLowerCase() !== 'mod').forEach(t => {
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.textContent = t;
+      tagsRow.appendChild(chip);
+    });
+    tagsRow.hidden = tagsRow.childElementCount === 0;
+
+    $('detailsDesc').textContent = mod.description || (mod.source === 'Local' ? 'Local mod managed from your BepInEx folders (not linked to NOMNOM or GitHub).' : 'No description provided.');
+
+    // Reset Compatibility panel & wire buttons
+    const compatPanel = $('detailsCompatPanel');
+    compatPanel.hidden = true;
+    compatPanel.replaceChildren();
+
+    // Footer install / uninstall / installed state
+    const installedIds = getInstalledIdSet();
+    const isInst = isFromInstalled || mod.installed || installedIds.has((mod.id || '').toLowerCase());
+    const hasPendingUpdate = isInst && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
+    const instBadge = $('detailsInstalledBadge');
+    const instBtn = $('detailsInstallBtn');
+    const uninstBtn = $('detailsUninstallBtn');
+    const checkBtn = $('btnCheckCompat');
+    const scanInstBtn = $('btnScanInstalledCompat');
+
+    checkBtn.disabled = false;
+    checkBtn.hidden = false;
+    checkBtn.textContent = hasPendingUpdate ? 'Check Update Compatibility' : 'Check Compatibility';
+    scanInstBtn.hidden = !hasPendingUpdate;
+    scanInstBtn.disabled = false;
+
+    const buildDetailsScanPayload = (mode) => ({
+      modId: mod.id || '',
+      targetMode: mode,
+      displayName: dName,
+      repo: mod.repo || '',
+      downloadUrl: mod.downloadUrl || '',
+      targetVersion: mode === 'update' ? (mod.githubVersion || mod.nomnomVersion || '') : (mod.version || mod.installedVersion || mod.nomnomVersion || ''),
+      gameVersion: mod.gameVersion || '',
+      dependencies: asArray(mod.dependencies),
+      extends: asArray(mod.extends),
+      incompatibilities: asArray(mod.incompatibilities)
+    });
+
+    checkBtn.onclick = () => {
+      const mode = hasPendingUpdate ? 'update' : (isInst ? 'installed' : 'catalog');
+      runCompatScan(compatPanel, buildDetailsScanPayload(mode), [checkBtn, scanInstBtn]);
+    };
+    scanInstBtn.onclick = () => {
+      runCompatScan(compatPanel, buildDetailsScanPayload('installed'), [checkBtn, scanInstBtn]);
+    };
+
+    // If a valid saved scan exists for this exact game build & mod version, show it immediately!
+    const savedCompat = getValidCompatEntry(mod, isFromInstalled);
+    const lh = isInst && state.logHealth && state.logHealth[mod.id];
+    if (savedCompat && savedCompat.report) {
+      renderCompatReport(compatPanel, savedCompat.report, true);
+      if (!hasPendingUpdate || savedCompat.targetMode === 'update') {
+        checkBtn.textContent = hasPendingUpdate ? 'Re-check Update' : 'Re-check Compatibility';
+      }
+    } else if (lh && lh.hasRuntimeErrors) {
+      compatPanel.hidden = false;
+      const head = document.createElement('div');
+      head.className = 'compat-head';
+      const b = document.createElement('span');
+      b.className = 'badge compat-badge-broken';
+      b.textContent = lh.criticalCount > 0 ? 'Runtime Crash in Last Log' : 'Runtime Error in Last Log';
+      head.appendChild(b);
+      const hint = document.createElement('span');
+      hint.className = 'hint';
+      hint.textContent = `${lh.errorCount} error(s) in BepInEx\\LogOutput.log — click Check Compatibility for full scan.`;
+      head.appendChild(hint);
+      compatPanel.appendChild(head);
+      if (asArray(lh.snippets).length > 0) {
+        const pre = document.createElement('div');
+        pre.className = 'compat-tech';
+        const code = document.createElement('code');
+        code.textContent = asArray(lh.snippets)[0];
+        pre.appendChild(code);
+        compatPanel.appendChild(pre);
+      }
+    }
+
+    instBadge.hidden = !isInst;
+    instBtn.hidden = isInst || !mod.id;
+    uninstBtn.hidden = !isInst || !mod.id;
+
+    if (!isInst && mod.id) {
+      instBtn.disabled = false;
+      instBtn.textContent = 'Install Mod';
+      instBtn.onclick = async () => {
+        await installFromCatalog(mod, instBtn);
+        if (mod.installed) {
+          instBtn.hidden = true;
+          instBadge.hidden = false;
+          uninstBtn.hidden = false;
+        }
+      };
+    } else if (isInst && mod.id) {
+      uninstBtn.disabled = false;
+      uninstBtn.textContent = 'Uninstall';
+      uninstBtn.onclick = async () => {
+        const ok = confirm(`Uninstall "${dName}"?\n\nA backup copy will be saved in local\\backups\\ first.`);
+        if (!ok) return;
+        uninstBtn.disabled = true;
+        uninstBtn.textContent = 'Removing...';
+        try {
+          const res = await api('/api/mod/uninstall', { method: 'POST', body: { id: mod.id } });
+          if (!res.ok) {
+            addLog(`Uninstall failed for ${dName}: ${res.error}`, 'err');
+            showToast(res.error, 'err', 4800);
+            uninstBtn.disabled = false;
+            uninstBtn.textContent = 'Uninstall';
+            return;
+          }
+          mod.installed = false;
+          if (state.catalog) {
+            const catItem = state.catalog.find(c => (c.id || '').toLowerCase() === (mod.id || '').toLowerCase());
+            if (catItem) catItem.installed = false;
+          }
+          addLog(res.message, 'ok');
+          showToast(res.message, 'ok');
+          $('detailsDialog').close();
+          await refreshStatus();
+          if (state.catalog) renderCatalog();
+        } catch (err) {
+          showToast(`Uninstall error: ${err.message}`, 'err', 4800);
+          uninstBtn.disabled = false;
+          uninstBtn.textContent = 'Uninstall';
+        }
+      };
+    }
+
+    // Auto-load README
+    const readmeBox = $('detailsReadme');
+    const readmeSrc = $('detailsReadmeSource');
+    readmeSrc.hidden = true;
+    readmeBox.replaceChildren();
+    const loadingP = document.createElement('div');
+    loadingP.className = 'hint';
+    loadingP.textContent = (mod.repo || infoReadmeUrl) ? 'Loading README from GitHub...' : 'No GitHub repository linked for this mod.';
+    readmeBox.appendChild(loadingP);
+
+    $('detailsDialog').showModal();
+
+    if (!mod.repo && !infoReadmeUrl) return;
+    try {
+      const qs = new URLSearchParams();
+      if (mod.repo) qs.set('repo', mod.repo);
+      if (infoReadmeUrl) qs.set('url', infoReadmeUrl);
+      const res = await api(`/api/readme?${qs.toString()}`);
+      if (reqToken !== state.detailsToken) return;
+      if (!res.ok) {
+        readmeBox.replaceChildren();
+        const errP = document.createElement('div');
+        errP.className = 'hint';
+        errP.textContent = res.error || 'Could not load README.';
+        readmeBox.appendChild(errP);
+        return;
+      }
+      const safeSrc = sanitizeHttpUrl(res.sourceUrl);
+      if (safeSrc) {
+        readmeSrc.href = safeSrc;
+        readmeSrc.hidden = false;
+      }
+      renderSafeMarkdown(readmeBox, res.markdown, res.rawBaseUrl || '');
+    } catch (err) {
+      if (reqToken !== state.detailsToken) return;
+      readmeBox.replaceChildren();
+      const errP = document.createElement('div');
+      errP.className = 'hint';
+      errP.textContent = `Could not load README: ${err.message}`;
+      readmeBox.appendChild(errP);
+    }
+  }
+
+  function renderCatalog() {
+    const grid = $('catalogGrid');
+    grid.className = state.browseView === 'list' ? 'catalog-list' : 'catalog-grid';
+    grid.replaceChildren();
+    const items = state.catalog || [];
+    const q = state.browseSearch.trim().toLowerCase();
+    const installedIds = getInstalledIdSet();
+
+    let filtered = items.filter(it => {
+      const isInst = it.installed || installedIds.has((it.id || '').toLowerCase());
+      if (state.browseFilter === 'plugin' && it.type !== 'plugin') return false;
+      if (state.browseFilter === 'addon' && it.type !== 'addon') return false;
+      if (state.browseFilter === 'available' && isInst) return false;
+      if (q) {
+        const hay = `${it.displayName} ${it.id} ${it.authors} ${it.description} ${(it.tags || []).join(' ')} ${it.repo}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (state.browseSort === 'name') {
+      filtered = filtered.slice().sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { sensitivity: 'base' }));
+    } else {
+      filtered = filtered.slice().sort((a, b) => (b.downloadCount || 0) - (a.downloadCount || 0));
+    }
+
+    $('browseStatus').hidden = false;
+    $('browseStatus').textContent = `Showing ${filtered.length} of ${items.length} mods from NOMNOM`;
+
+    if (filtered.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.style.gridColumn = '1 / -1';
+      empty.textContent = 'No mods match your search or filter.';
+      grid.appendChild(empty);
+      return;
+    }
+
+    const nameById = new Map(items.map(c => [(c.id || '').toLowerCase(), c.displayName]));
+
+    filtered.forEach(it => {
+      const isInst = it.installed || installedIds.has((it.id || '').toLowerCase());
+      const safeImg = sanitizeHttpUrl(it.imageUrl);
+
+      if (state.browseView === 'list') {
+        const row = document.createElement('article');
+        row.className = 'catalog-row';
+        row.addEventListener('click', () => openModDetails(it, false));
+
+        if (safeImg) {
+          const img = document.createElement('img');
+          img.className = 'row-thumb';
+          img.src = safeImg;
+          img.alt = '';
+          img.loading = 'lazy';
+          img.referrerPolicy = 'no-referrer';
+          img.addEventListener('error', () => {
+            const mono = document.createElement('div');
+            mono.className = 'row-monogram';
+            mono.textContent = getMonogram(it.displayName || it.id);
+            img.replaceWith(mono);
+          });
+          row.appendChild(img);
+        } else {
+          const mono = document.createElement('div');
+          mono.className = 'row-monogram';
+          mono.textContent = getMonogram(it.displayName || it.id);
+          row.appendChild(mono);
+        }
+
+        const main = document.createElement('div');
+        main.className = 'row-main';
+        const tLine = document.createElement('div');
+        tLine.className = 'row-title-line';
+        const title = document.createElement('span');
+        title.className = 'row-title';
+        title.textContent = it.displayName || it.id;
+        tLine.appendChild(title);
+        const typeBadge = document.createElement('span');
+        typeBadge.className = 'badge loc' + (it.type === 'addon' ? ' gh' : '');
+        typeBadge.textContent = it.type === 'addon' ? 'Addon' : 'Plugin';
+        tLine.appendChild(typeBadge);
+        const rowCompat = getValidCompatEntry(it, false);
+        if (rowCompat) tLine.appendChild(createCompatPill(rowCompat));
+        main.appendChild(tLine);
+
+        const desc = document.createElement('div');
+        desc.className = 'row-desc';
+        const metaPrefix = it.authors ? `by ${it.authors} · ` : '';
+        desc.textContent = `${metaPrefix}${it.description || 'No description provided.'}`;
+        main.appendChild(desc);
+        row.appendChild(main);
+
+        const stats = document.createElement('div');
+        stats.className = 'row-stats';
+        const vLine = document.createElement('div');
+        vLine.textContent = [it.version ? `v${it.version}` : '', it.gameVersion ? `Game ${it.gameVersion}` : ''].filter(Boolean).join(' · ');
+        stats.appendChild(vLine);
+        if (it.downloadCount > 0) {
+          const dlLine = document.createElement('div');
+          dlLine.textContent = `${formatDownloads(it.downloadCount)} downloads`;
+          stats.appendChild(dlLine);
+        }
+        row.appendChild(stats);
+
+        const act = document.createElement('div');
+        act.className = 'row-action';
+        if (isInst) {
+          const badge = document.createElement('span');
+          badge.className = 'badge installed-ok';
+          badge.textContent = 'Installed ✓';
+          act.appendChild(badge);
+        } else {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'primary';
+          btn.style.padding = '5px 12px';
+          btn.style.fontSize = '12.5px';
+          btn.textContent = 'Install';
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            installFromCatalog(it, btn);
+          });
+          act.appendChild(btn);
+        }
+        row.appendChild(act);
+        grid.appendChild(row);
+        return;
+      }
+
+      // Grid card view
+      const card = document.createElement('article');
+      card.className = 'mod-card';
+      card.addEventListener('click', () => openModDetails(it, false));
+
+      if (safeImg) {
+        const banner = document.createElement('img');
+        banner.className = 'mod-card-banner';
+        banner.src = safeImg;
+        banner.alt = '';
+        banner.loading = 'lazy';
+        banner.referrerPolicy = 'no-referrer';
+        banner.addEventListener('error', () => banner.remove());
+        card.appendChild(banner);
+      }
+
+      const head = document.createElement('div');
+      head.className = 'mod-card-head';
+      const titleWrap = document.createElement('div');
+      titleWrap.style.minWidth = '0';
+      const title = document.createElement('div');
+      title.className = 'mod-card-title';
+      title.textContent = it.displayName || it.id;
+      titleWrap.appendChild(title);
+      const meta = document.createElement('div');
+      meta.className = 'mod-card-meta';
+      const metaParts = [];
+      if (it.authors) metaParts.push(`by ${it.authors}`);
+      if (it.downloadCount > 0) metaParts.push(`${formatDownloads(it.downloadCount)} downloads`);
+      meta.textContent = metaParts.join(' · ') || it.id;
+      titleWrap.appendChild(meta);
+      head.appendChild(titleWrap);
+
+      const badgeWrap = document.createElement('div');
+      badgeWrap.style.display = 'flex';
+      badgeWrap.style.alignItems = 'center';
+      badgeWrap.style.gap = '4px';
+      badgeWrap.style.flexWrap = 'wrap';
+      badgeWrap.style.justifyContent = 'flex-end';
+      const typeBadge = document.createElement('span');
+      typeBadge.className = 'badge loc' + (it.type === 'addon' ? ' gh' : '');
+      typeBadge.textContent = it.type === 'addon' ? 'Addon' : 'Plugin';
+      badgeWrap.appendChild(typeBadge);
+      const cardCompat = getValidCompatEntry(it, false);
+      if (cardCompat) {
+        const cp = createCompatPill(cardCompat);
+        cp.style.marginLeft = '0';
+        badgeWrap.appendChild(cp);
+      }
+      head.appendChild(badgeWrap);
+      card.appendChild(head);
+
+      const desc = document.createElement('div');
+      desc.className = 'mod-card-desc';
+      desc.textContent = it.description || 'No description provided.';
+      card.appendChild(desc);
+
+      const tagsRow = document.createElement('div');
+      tagsRow.className = 'tag-row';
+      const reqIds = [...new Set([...(it.extendsId ? [it.extendsId] : []), ...asArray(it.dependencies)])];
+      reqIds.forEach(depId => {
+        const hasDep = installedIds.has(depId.toLowerCase());
+        const depChip = document.createElement('span');
+        depChip.className = 'tag-chip ' + (hasDep ? 'dep' : 'dep-missing');
+        const depLabel = nameById.get(depId.toLowerCase()) || depId;
+        depChip.textContent = hasDep ? `Requires: ${depLabel}` : `Missing dep: ${depLabel}`;
+        tagsRow.appendChild(depChip);
+      });
+      asArray(it.tags).filter(t => t && t.toLowerCase() !== 'mod').slice(0, 4).forEach(t => {
+        const chip = document.createElement('span');
+        chip.className = 'tag-chip';
+        chip.textContent = t;
+        tagsRow.appendChild(chip);
+      });
+      if (tagsRow.childElementCount > 0) card.appendChild(tagsRow);
+
+      const foot = document.createElement('div');
+      foot.className = 'mod-card-foot';
+      const ver = document.createElement('span');
+      ver.className = 'mod-card-ver';
+      const vParts = [];
+      if (it.version) vParts.push(`v${it.version}${it.isPre ? ' (pre)' : ''}`);
+      if (it.gameVersion) vParts.push(`Game ${it.gameVersion}`);
+      ver.textContent = vParts.join(' · ');
+      foot.appendChild(ver);
+
+      if (isInst) {
+        const badge = document.createElement('span');
+        badge.className = 'badge installed-ok';
+        badge.textContent = 'Installed ✓';
+        foot.appendChild(badge);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'primary';
+        btn.style.padding = '5px 12px';
+        btn.style.fontSize = '12.5px';
+        btn.textContent = 'Install';
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          installFromCatalog(it, btn);
+        });
+        foot.appendChild(btn);
+      }
+      card.appendChild(foot);
+      grid.appendChild(card);
+    });
+  }
+
+  async function installFromCatalog(item, btn) {
+    btn.disabled = true;
+    btn.textContent = 'Installing...';
+    showProgress(`Installing ${item.displayName}...`, 0, 3);
+    try {
+      const res = await apiStream('/api/catalog/install/stream', {
+        method: 'POST',
+        body: { id: item.id }
+      }, (ev) => {
+        showProgress(ev.message, ev.current, ev.total);
+      });
+      if (!res.ok) {
+        addLog(`Install failed for ${item.displayName}: ${res.error}`, 'err');
+        showToast(res.error, 'err', 4800);
+        btn.disabled = false;
+        btn.textContent = 'Install';
+        return;
+      }
+      item.installed = true;
+      item.enabled = true;
+      addLog(res.message, 'ok');
+      showToast(res.message, 'ok');
+      renderCatalog();
+      // Refresh installed list in background without switching away
+      await refreshStatus();
+    } catch (err) {
+      showToast(`Install error: ${err.message}`, 'err', 4800);
+      btn.disabled = false;
+      btn.textContent = 'Install';
+    } finally {
+      hideProgress();
+    }
+  }
+
+  // Event bindings
+  $('navInstalledBtn').addEventListener('click', () => switchView('installed'));
+  $('navBrowseBtn').addEventListener('click', () => switchView('browse'));
+  $('browseViewGrid').addEventListener('click', () => setBrowseView('grid'));
+  $('browseViewList').addEventListener('click', () => setBrowseView('list'));
+  document.querySelectorAll('[data-bfilter]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.browseFilter = el.dataset.bfilter;
+      document.querySelectorAll('[data-bfilter]').forEach(t => t.classList.toggle('active', t.dataset.bfilter === state.browseFilter));
+      renderCatalog();
+    });
+  });
+  $('browseSort').addEventListener('change', (e) => { state.browseSort = e.target.value; renderCatalog(); });
+  $('browseSearch').addEventListener('input', (e) => { state.browseSearch = e.target.value; renderCatalog(); });
+  $('refreshBtn').addEventListener('click', () => {
+    if (state.view === 'browse') loadCatalog(true);
+    else refreshStatus();
+  });
+  $('searchInput').addEventListener('input', (e) => { state.search = e.target.value; renderTable(); });
+  $('toggleLogBtn').addEventListener('click', () => $('logDrawer').classList.toggle('open'));
+
+  document.querySelectorAll('[data-filter]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.filter = el.dataset.filter;
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.filter === state.filter));
+      renderTable();
+    });
+  });
+
+  $('selectAllBox').addEventListener('change', (e) => {
+    const actionable = getFilteredMods().filter(isAutoSelectableUpdate);
+    actionable.forEach(m => {
+      if (e.target.checked) state.selectedIds.add(m.id);
+      else state.selectedIds.delete(m.id);
+    });
+    renderTable();
+  });
+
+  $('selectUpdatesBtn').addEventListener('click', () => {
+    if (!state.data) return;
+    const allMods = asArray(state.data.mods);
+    allMods.filter(isAutoSelectableUpdate).forEach(m => state.selectedIds.add(m.id));
+    const skippedCustom = allMods.filter(m => isActionable(m) && m.isCustomBuild);
+    if (skippedCustom.length > 0) {
+      const names = skippedCustom.map(m => getModDisplayName(m)).join(', ');
+      showToast(`Skipped ${skippedCustom.length} custom build(s) (${names}) — select manually to confirm overwrite.`, 'warn', 5000);
+    }
+    renderTable();
+  });
+
+  $('updateSelectedBtn').addEventListener('click', () => {
+    const modsById = new Map((state.data ? asArray(state.data.mods) : []).map(m => [m.id, m]));
+    const selectedIds = [...state.selectedIds];
+    const customMods = selectedIds.map(id => modsById.get(id)).filter(m => m && m.isCustomBuild);
+    if (customMods.length > 0) {
+      const summary = customMods.map(m => {
+        const dllInfo = [m.dllPluginName, m.dllPluginVersion].filter(Boolean).join(' ') || m.installedVersion;
+        const targetVer = m.githubVersion || m.nomnomVersion || 'latest';
+        return `- ${getModDisplayName(m)}: ${dllInfo} (meta.json: ${m.metaVersion || '-'}) -> ${targetVer}`;
+      }).join('\n');
+      const ok = confirm(
+        `The following selected mod(s) are custom builds:\n\n${summary}\n\n` +
+        `Updating will overwrite your custom DLL(s) with the official release (a backup will be saved first).\n\nContinue?`
+      );
+      if (!ok) return;
+    }
+    const items = selectedIds.map(id => {
+      const m = modsById.get(id);
+      return m && m.isCustomBuild ? { id, confirmCustomBuild: true } : { id };
+    });
+    runUpdates(items);
+  });
+
+  document.querySelectorAll('[data-close]').forEach(btn => {
+    btn.addEventListener('click', () => $(btn.dataset.close).close());
+  });
+
+  // Add GitHub Mod modal
+  document.querySelectorAll('input[name="addType"]').forEach((r) => {
+    r.addEventListener('change', () => {
+      if (!state.addPreview) return;
+      state.addTypeManualOverride = (r.value !== state.addPreview.suggestedType);
+      const badge = $('addTypeBadge');
+      const hint = $('addTypeHint');
+      if (state.addTypeManualOverride) {
+        badge.className = 'badge';
+        badge.textContent = 'Manual choice';
+        badge.hidden = false;
+        hint.textContent = 'Using your manual selection instead of auto-detection.';
+        hint.hidden = false;
+      } else {
+        badge.className = 'badge rec';
+        badge.textContent = 'Auto-detected';
+        badge.hidden = false;
+        hint.textContent = state.addPreview.detectionReason || '';
+        hint.hidden = !hint.textContent;
+      }
+    });
+  });
+
+  $('addModBtn').addEventListener('click', () => {
+    $('addUrlInput').value = '';
+    $('addPreCheck').checked = false;
+    $('addNotice').hidden = true;
+    $('addPreviewArea').hidden = true;
+    $('addTypeBadge').hidden = true;
+    $('addTypeHint').hidden = true;
+    $('addCompatPanel').hidden = true;
+    $('addCompatPanel').replaceChildren();
+    $('addInstallBtn').disabled = true;
+    $('btnAddCheckCompat').disabled = true;
+    state.addPreview = null;
+    state.addTypeManualOverride = false;
+    $('addDialog').showModal();
+    $('addUrlInput').focus();
+  });
+
+  $('addPreviewBtn').addEventListener('click', async () => {
+    const url = $('addUrlInput').value.trim();
+    const notice = $('addNotice');
+    notice.hidden = true;
+    $('addPreviewArea').hidden = true;
+    $('addCompatPanel').hidden = true;
+    $('addCompatPanel').replaceChildren();
+    $('addInstallBtn').disabled = true;
+    $('btnAddCheckCompat').disabled = true;
+    if (!url) return;
+    $('addPreviewBtn').disabled = true;
+    $('addPreviewBtn').textContent = 'Checking...';
+    try {
+      const res = await api('/api/add/preview', {
+        method: 'POST',
+        body: { url, includePrereleases: $('addPreCheck').checked }
+      });
+      if (!res.ok) {
+        notice.className = 'notice err';
+        notice.textContent = res.error;
+        notice.hidden = false;
+        return;
+      }
+      state.addPreview = res;
+      state.addTypeManualOverride = false;
+      notice.className = res.existingNomnomId ? 'notice warn' : 'notice ok';
+      notice.textContent = res.existingNomnomId
+        ? `Good news! Already on NOMNOM as "${res.existingNomnomId}". It will be installed directly in NOMM-compatible format (${res.version}).`
+        : `Found ${res.repoKey} release ${res.version}${res.isPre ? ' (pre-release)' : ''}. Will auto-handoff once added to NOMNOM.`;
+      notice.hidden = false;
+
+      const typeRadio = document.querySelector(`input[name="addType"][value="${res.suggestedType}"]`);
+      if (typeRadio) typeRadio.checked = true;
+      const typeBadge = $('addTypeBadge');
+      const typeHint = $('addTypeHint');
+      typeBadge.className = 'badge rec';
+      typeBadge.textContent = res.detectionConfidence === 'low' ? 'Auto (verified on install)' : 'Auto-detected';
+      typeBadge.hidden = false;
+      typeHint.textContent = res.detectionReason || '';
+      typeHint.hidden = !typeHint.textContent;
+
+      const list = $('addAssetList');
+      list.replaceChildren();
+      const candidates = asArray(res.candidates);
+      candidates.forEach((c, idx) => {
+        const lbl = document.createElement('label');
+        lbl.className = 'radio-card';
+        const r = document.createElement('input');
+        r.type = 'radio';
+        r.name = 'addAsset';
+        r.value = c.name;
+        if (c.recommended || idx === 0) r.checked = true;
+        lbl.appendChild(r);
+        const s = document.createElement('span');
+        s.textContent = c.name;
+        lbl.appendChild(s);
+        if (c.recommended) {
+          const rec = document.createElement('span');
+          rec.className = 'badge rec';
+          rec.textContent = 'Recommended';
+          lbl.appendChild(rec);
+        }
+        const sz = document.createElement('span');
+        sz.className = 'meta';
+        sz.textContent = formatBytes(c.size);
+        lbl.appendChild(sz);
+        list.appendChild(lbl);
+      });
+
+      $('addPreviewArea').hidden = false;
+      $('addInstallBtn').disabled = candidates.length === 0;
+      $('btnAddCheckCompat').disabled = candidates.length === 0;
+    } catch (err) {
+      notice.className = 'notice err';
+      notice.textContent = `Preview failed: ${err.message || err}`;
+      notice.hidden = false;
+    } finally {
+      $('addPreviewBtn').disabled = false;
+      $('addPreviewBtn').textContent = 'Preview';
+    }
+  });
+
+  $('btnAddCheckCompat').addEventListener('click', async () => {
+    if (!state.addPreview) return;
+    const assetEl = document.querySelector('input[name="addAsset"]:checked');
+    const cands = asArray(state.addPreview.candidates);
+    const chosen = cands.find(c => assetEl && c.name === assetEl.value) || cands[0];
+    if (!chosen || !chosen.url) {
+      showToast('Select a release asset first.', 'warn');
+      return;
+    }
+    await runCompatScan($('addCompatPanel'), {
+      modId: state.addPreview.existingNomnomId || state.addPreview.repoKey || '',
+      targetMode: 'github',
+      displayName: state.addPreview.repoKey || 'GitHub Mod',
+      repo: state.addPreview.repoKey || '',
+      downloadUrl: chosen.url,
+      targetVersion: state.addPreview.version || ''
+    }, [$('btnAddCheckCompat')]);
+  });
+
+  $('addInstallBtn').addEventListener('click', async () => {
+    if (!state.addPreview) return;
+    const typeEl = document.querySelector('input[name="addType"]:checked');
+    const assetEl = document.querySelector('input[name="addAsset"]:checked');
+    const notice = $('addNotice');
+    notice.className = 'notice';
+    notice.textContent = 'Starting installation...';
+    notice.hidden = false;
+    $('addInstallBtn').disabled = true;
+    $('addInstallBtn').textContent = 'Installing...';
+    try {
+      const res = await apiStream('/api/add/install/stream', {
+        method: 'POST',
+        body: {
+          url: $('addUrlInput').value.trim(),
+          type: typeEl ? typeEl.value : 'plugin',
+          autoDetectType: !state.addTypeManualOverride,
+          includePrereleases: $('addPreCheck').checked,
+          assetName: assetEl ? assetEl.value : ''
+        }
+      }, (ev) => {
+        notice.textContent = ev.message;
+        showProgress(ev.message, ev.current, ev.total);
+      });
+      if (!res.ok) {
+        notice.className = 'notice err';
+        notice.textContent = res.error;
+        notice.hidden = false;
+        showToast(res.error, 'err', 4800);
+        return;
+      }
+      addLog(res.message, 'ok');
+      showToast(res.message, 'ok');
+      $('addDialog').close();
+      hideProgress();
+      await refreshStatus();
+    } catch (err) {
+      notice.className = 'notice err';
+      notice.textContent = `Install failed: ${err.message || err}`;
+      notice.hidden = false;
+      showToast(`Install failed: ${err.message || err}`, 'err', 4800);
+    } finally {
+      hideProgress();
+      $('addInstallBtn').disabled = false;
+      $('addInstallBtn').textContent = 'Install Mod';
+    }
+  });
+
+  // Rollback confirm
+  $('rollbackConfirmBtn').addEventListener('click', async () => {
+    const picked = document.querySelector('input[name="rbSnap"]:checked');
+    if (!picked || !state.rollbackModId) return;
+    const res = await api('/api/rollback', {
+      method: 'POST',
+      body: { id: state.rollbackModId, backupName: picked.value }
+    });
+    if (res.ok) {
+      addLog(res.message, 'ok');
+      showToast(res.message, 'ok');
+      $('rollbackDialog').close();
+      await refreshStatus();
+    } else {
+      addLog(`Rollback failed: ${res.error}`, 'err');
+      showToast(`Rollback failed: ${res.error}`, 'err', 4500);
+    }
+  });
+
+  // Compatibility Scanner helpers
+  function normCompatVer(v) {
+    return String(v || '').trim().replace(/^[vV]/, '').toLowerCase();
+  }
+
+  function getValidCompatEntry(mod, isFromInstalled = false) {
+    if (!mod || !mod.id || !state.compatCache) return null;
+    const idLow = String(mod.id).toLowerCase();
+    const hasPendingUpdate = isFromInstalled && (mod.status === 'UPDATE' || mod.status === 'NOMM-HANDOFF');
+    const instVer = normCompatVer(mod.installedVersion);
+    const updVer = normCompatVer(mod.githubVersion || mod.nomnomVersion);
+    const catVer = normCompatVer(mod.version || mod.nomnomVersion || mod.installedVersion);
+
+    const checkKey = (mode, expectedVer) => {
+      const e = state.compatCache[`${idLow}|${mode}`];
+      if (!e) return null;
+      const savedVer = normCompatVer(e.targetVersion);
+      if (expectedVer && savedVer && expectedVer !== savedVer) return null;
+      return e;
+    };
+
+    if (hasPendingUpdate) {
+      return checkKey('update', updVer) || null;
+    }
+    if (isFromInstalled) {
+      return checkKey('installed', instVer) || checkKey('catalog', instVer) || checkKey('github', instVer) || null;
+    }
+    return checkKey('catalog', catVer) || checkKey('installed', catVer) || checkKey('github', catVer) || null;
+  }
+
+  function createCompatPill(entry) {
+    const span = document.createElement('span');
+    const v = entry.verdict;
+    const isUpd = entry.targetMode === 'update';
+    if (v === 'likely_compatible') {
+      span.className = 'compat-mini-badge compat-badge-ok';
+      span.textContent = isUpd ? 'Update Compatible ✓' : 'Compatible ✓';
+    } else if (v === 'likely_broken') {
+      span.className = 'compat-mini-badge compat-badge-broken';
+      span.textContent = isUpd ? 'Update Broken ✕' : 'Likely Broken ✕';
+    } else {
+      span.className = 'compat-mini-badge compat-badge-caution';
+      span.textContent = isUpd ? 'Update Caution ⚠' : 'Caution ⚠';
+    }
+    const sum = (entry.report && entry.report.summary) ? entry.report.summary : '';
+    const verInfo = entry.targetVersion ? ` (v${entry.targetVersion})` : '';
+    span.title = `Saved compatibility scan${verInfo}${sum ? ': ' + sum : ''}`;
+    return span;
+  }
+
+  function getUncheckedInstalledMods() {
+    if (!state.data) return [];
+    return asArray(state.data.mods).filter(m => !getValidCompatEntry(m, true));
+  }
+
+  function updateCheckAllUncheckedBtn() {
+    const btn = $('btnCheckAllUnchecked');
+    if (!btn) return;
+    if (state.batchCompatRunning) {
+      btn.disabled = false;
+      btn.textContent = state.batchCompatAbort ? 'Stopping...' : 'Stop Scan';
+      return;
+    }
+    const unchecked = getUncheckedInstalledMods();
+    if (!state.data || asArray(state.data.mods).length === 0) {
+      btn.disabled = true;
+      btn.textContent = 'Check Unchecked';
+    } else if (unchecked.length === 0) {
+      btn.disabled = true;
+      btn.textContent = 'All Checked ✓';
+    } else {
+      btn.disabled = state.busy;
+      btn.textContent = `Check Unchecked (${unchecked.length})`;
+    }
+  }
+
+  async function runBatchCompatScan() {
+    if (state.batchCompatRunning) {
+      state.batchCompatAbort = true;
+      updateCheckAllUncheckedBtn();
+      return;
+    }
+    const queue = getUncheckedInstalledMods();
+    if (state.busy || queue.length === 0) return;
+
+    state.busy = true;
+    state.batchCompatRunning = true;
+    state.batchCompatAbort = false;
+    updateCheckAllUncheckedBtn();
+    updateSelectionBar();
+    $('refreshBtn').disabled = true;
+
+    let doneCount = 0;
+    let okCount = 0;
+    let cautionCount = 0;
+    let brokenCount = 0;
+    let errCount = 0;
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (state.batchCompatAbort) break;
+        const m = queue[i];
+        const dName = getModDisplayName(m);
+        const hasPendingUpdate = (m.status === 'UPDATE' || m.status === 'NOMM-HANDOFF');
+        const mode = hasPendingUpdate ? 'update' : 'installed';
+        showProgress(`Checking compatibility (${i + 1}/${queue.length}): ${dName}...`, i, queue.length);
+        try {
+          const res = await apiStream('/api/compat/scan/stream', {
+            method: 'POST',
+            body: {
+              modId: m.id || '',
+              targetMode: mode,
+              displayName: dName,
+              repo: m.repo || '',
+              downloadUrl: m.downloadUrl || '',
+              targetVersion: hasPendingUpdate ? (m.githubVersion || m.nomnomVersion || '') : (m.installedVersion || ''),
+              gameVersion: m.gameVersion || '',
+              dependencies: asArray(m.dependencies),
+              extends: asArray(m.extends),
+              incompatibilities: asArray(m.incompatibilities)
+            }
+          }, (ev) => {
+            showProgress(`(${i + 1}/${queue.length}) ${dName}: ${ev.message}`, i, queue.length);
+          });
+          if (res && res.ok && res.report) {
+            doneCount++;
+            if (res.report.verdict === 'likely_compatible') okCount++;
+            else if (res.report.verdict === 'likely_broken') brokenCount++;
+            else cautionCount++;
+            if (res.report.modId) {
+              const cKey = `${String(res.report.modId).toLowerCase()}|${res.report.targetMode || mode}`;
+              state.compatCache[cKey] = {
+                modId: res.report.modId,
+                targetMode: res.report.targetMode || mode,
+                targetVersion: res.report.targetVersion || '',
+                verdict: res.report.verdict,
+                scannedAtUtc: res.report.scannedAtUtc || '',
+                report: res.report
+              };
+              renderTable();
+            }
+            addLog(`Compatibility (${dName}): ${res.report.verdict}`, res.report.verdict === 'likely_broken' ? 'err' : res.report.verdict === 'caution' ? 'warn' : 'ok');
+          } else {
+            errCount++;
+            addLog(`Compatibility failed (${dName}): ${(res && res.error) ? res.error : 'Unknown error'}`, 'err');
+          }
+        } catch (err) {
+          errCount++;
+          addLog(`Compatibility error (${dName}): ${err.message || err}`, 'err');
+        }
+        showProgress(`Checked ${i + 1} / ${queue.length} mod(s)...`, i + 1, queue.length);
+      }
+      const prefix = state.batchCompatAbort ? 'Stopped batch scan.' : 'Batch compatibility scan complete.';
+      const msg = `${prefix} ${doneCount} checked (${okCount} compatible, ${cautionCount} caution, ${brokenCount} likely broken${errCount ? ', ' + errCount + ' failed' : ''}).`;
+      addLog(msg, brokenCount > 0 || errCount > 0 ? 'warn' : 'ok');
+      showToast(msg, brokenCount > 0 || errCount > 0 ? 'warn' : 'ok', 5000);
+    } finally {
+      state.busy = false;
+      state.batchCompatRunning = false;
+      state.batchCompatAbort = false;
+      $('refreshBtn').disabled = false;
+      hideProgress();
+      updateCheckAllUncheckedBtn();
+      updateSelectionBar();
+      if (state.catalog) renderCatalog();
+    }
+  }
+
+  $('btnCheckAllUnchecked').addEventListener('click', runBatchCompatScan);
+
+  async function fetchCompatCache() {
+    try {
+      const res = await api('/api/compat/cache');
+      if (res && res.ok && res.entries) {
+        state.compatCache = res.entries;
+        if (state.data) renderTable();
+        if (state.catalog) renderCatalog();
+      }
+    } catch (_) {}
+  }
+
+  async function fetchLogHealth() {
+    try {
+      const res = await api('/api/compat/log-health');
+      if (res && res.ok && res.byModId) {
+        state.logHealth = res.byModId;
+        if (state.data) renderTable();
+      }
+    } catch (_) {}
+  }
+
+  function renderCompatProgress(panel, message, percent) {
+    panel.hidden = false;
+    panel.replaceChildren();
+    const head = document.createElement('div');
+    head.className = 'compat-head';
+    const msg = document.createElement('strong');
+    msg.style.fontSize = '13px';
+    msg.textContent = message || 'Scanning compatibility...';
+    head.appendChild(msg);
+    const pctEl = document.createElement('span');
+    pctEl.className = 'hint';
+    pctEl.textContent = `${Math.max(5, Math.min(100, Number(percent) || 10))}%`;
+    head.appendChild(pctEl);
+    panel.appendChild(head);
+
+    const track = document.createElement('div');
+    track.className = 'compat-progress-track';
+    const fill = document.createElement('div');
+    fill.className = 'compat-progress-fill';
+    fill.style.width = `${Math.max(5, Math.min(100, Number(percent) || 10))}%`;
+    track.appendChild(fill);
+    panel.appendChild(track);
+  }
+
+  function renderCompatReport(panel, report, isCached = false) {
+    panel.hidden = false;
+    panel.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'compat-head';
+
+    const left = document.createElement('div');
+    left.style.display = 'flex';
+    left.style.alignItems = 'center';
+    left.style.gap = '6px';
+    left.style.flexWrap = 'wrap';
+
+    const badge = document.createElement('span');
+    if (report.verdict === 'likely_compatible') {
+      badge.className = 'badge compat-badge-ok';
+      badge.textContent = 'Likely Compatible';
+    } else if (report.verdict === 'likely_broken') {
+      badge.className = 'badge compat-badge-broken';
+      badge.textContent = 'Likely Broken';
+    } else {
+      badge.className = 'badge compat-badge-caution';
+      badge.textContent = 'Caution';
+    }
+    left.appendChild(badge);
+
+    const modePill = document.createElement('span');
+    modePill.className = 'badge loc';
+    modePill.textContent = (isCached ? 'Saved · ' : '') + (report.aiStatus === 'ok'
+      ? `Local + AI${report.modelUsed ? ' (' + report.modelUsed + ')' : ''}`
+      : 'Local Binary Scan');
+    left.appendChild(modePill);
+
+    if (report.confidence) {
+      const conf = document.createElement('span');
+      conf.className = 'hint';
+      conf.textContent = `Confidence: ${report.confidence}`;
+      left.appendChild(conf);
+    }
+    head.appendChild(left);
+
+    const gp = report.gameProfile || {};
+    if (gp.gameVersion || gp.unityVersion) {
+      const envSpan = document.createElement('span');
+      envSpan.className = 'hint';
+      const parts = [];
+      if (gp.gameVersion) parts.push(`Game ${gp.gameVersion}`);
+      if (gp.unityVersion) parts.push(`Unity ${gp.unityVersion.split('.')[0]}`);
+      envSpan.textContent = parts.join(' · ');
+      head.appendChild(envSpan);
+    }
+    panel.appendChild(head);
+
+    if (report.summary) {
+      const sum = document.createElement('div');
+      sum.className = 'compat-summary';
+      sum.textContent = report.summary;
+      panel.appendChild(sum);
+    }
+
+    if (report.aiNote) {
+      const note = document.createElement('div');
+      note.className = 'hint';
+      note.textContent = report.aiNote;
+      panel.appendChild(note);
+    }
+
+    const risks = asArray(report.risks);
+    if (risks.length > 0) {
+      const lbl = document.createElement('div');
+      lbl.className = 'hint';
+      lbl.style.fontWeight = '600';
+      lbl.textContent = 'Key Risks:';
+      panel.appendChild(lbl);
+      const ul = document.createElement('ul');
+      ul.className = 'compat-list';
+      risks.forEach(r => {
+        const li = document.createElement('li');
+        li.textContent = String(r);
+        ul.appendChild(li);
+      });
+      panel.appendChild(ul);
+    }
+
+    const recs = asArray(report.recommendations);
+    if (recs.length > 0) {
+      const lbl = document.createElement('div');
+      lbl.className = 'hint';
+      lbl.style.fontWeight = '600';
+      lbl.textContent = 'Recommendations:';
+      panel.appendChild(lbl);
+      const ul = document.createElement('ul');
+      ul.className = 'compat-list';
+      recs.forEach(r => {
+        const li = document.createElement('li');
+        li.textContent = String(r);
+        ul.appendChild(li);
+      });
+      panel.appendChild(ul);
+    }
+
+    // Expandable technical findings
+    const f = report.findings || {};
+    const hard = asArray(f.hardFailures);
+    const struct = asArray(f.structuralWarnings);
+    const soft = asArray(f.softWarnings);
+    const info = asArray(f.infoNotes);
+    const hist = asArray(f.historicalLogErrors);
+    const bundles = asArray(f.unityBundles);
+    const issues = asArray(f.openIssues);
+    const totalCount = hard.length + struct.length + soft.length;
+
+    const det = document.createElement('details');
+    det.className = 'compat-tech';
+    const sumEl = document.createElement('summary');
+    sumEl.textContent = `Technical Findings (${totalCount} finding${totalCount === 1 ? '' : 's'} · ${f.dllCount || 0} DLL, ${bundles.length} Unity bundle, ${issues.length} open GitHub issues)`;
+    det.appendChild(sumEl);
+
+    const ul = document.createElement('ul');
+    const addTech = (prefix, txt) => {
+      const li = document.createElement('li');
+      const b = document.createElement('strong');
+      b.textContent = prefix + ': ';
+      li.appendChild(b);
+      li.appendChild(document.createTextNode(String(txt)));
+      ul.appendChild(li);
+    };
+    hard.forEach(x => addTech('Critical', x));
+    struct.forEach(x => addTech('Structural', x));
+    soft.forEach(x => addTech('Notice', x));
+    info.forEach(x => addTech('Info', x));
+    hist.forEach(x => addTech('Previous Log', x));
+    if (f.cecilNote) addTech('Inspector', f.cecilNote);
+    if (ul.childElementCount === 0) {
+      const li = document.createElement('li');
+      li.textContent = 'No binary, Harmony, UnityFS, dependency, or conflict issues detected.';
+      ul.appendChild(li);
+    }
+    det.appendChild(ul);
+    panel.appendChild(det);
+  }
+
+  async function runCompatScan(panel, payload, buttonsToDisable = []) {
+    buttonsToDisable.forEach(b => { if (b) b.disabled = true; });
+    renderCompatProgress(panel, 'Starting compatibility scan...', 8);
+    try {
+      const res = await apiStream('/api/compat/scan/stream', {
+        method: 'POST',
+        body: payload
+      }, (ev) => {
+        renderCompatProgress(panel, ev.message, ev.percent);
+      });
+      if (!res || !res.ok || !res.report) {
+        panel.hidden = false;
+        panel.replaceChildren();
+        const err = document.createElement('div');
+        err.className = 'notice err';
+        err.textContent = (res && res.error) ? `Compatibility scan failed: ${res.error}` : 'Compatibility scan failed.';
+        panel.appendChild(err);
+        return;
+      }
+      renderCompatReport(panel, res.report, false);
+      if (res.report.modId) {
+        const cKey = `${String(res.report.modId).toLowerCase()}|${res.report.targetMode || 'catalog'}`;
+        state.compatCache[cKey] = {
+          modId: res.report.modId,
+          targetMode: res.report.targetMode || 'catalog',
+          targetVersion: res.report.targetVersion || '',
+          verdict: res.report.verdict,
+          scannedAtUtc: res.report.scannedAtUtc || '',
+          report: res.report
+        };
+        if (state.data) renderTable();
+        if (state.catalog) renderCatalog();
+      }
+      addLog(`Compatibility scan (${payload.displayName || payload.modId}): ${res.report.verdict}`, res.report.verdict === 'likely_broken' ? 'err' : res.report.verdict === 'caution' ? 'warn' : 'ok');
+    } catch (err) {
+      panel.hidden = false;
+      panel.replaceChildren();
+      const div = document.createElement('div');
+      div.className = 'notice err';
+      div.textContent = `Compatibility scan error: ${err.message || err}`;
+      panel.appendChild(div);
+    } finally {
+      buttonsToDisable.forEach(b => { if (b) b.disabled = false; });
+    }
+  }
+
+  const AI_PRESET_URLS = {
+    commandcode: 'https://api.commandcode.ai/provider/v1',
+    google_ai_studio: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    custom: '',
+    disabled: ''
+  };
+
+  function getAutoPickLabel(provider) {
+    if (provider === 'commandcode') return 'Auto-pick (DeepSeek V4.1 Flash → Muse Ember 1.1)';
+    if (provider === 'google_ai_studio') return 'Auto-pick (Gemini 3.5 Flash Lite)';
+    return 'Auto-pick (first available)';
+  }
+
+  function populateAiModelSelect(models, currentValue) {
+    const sel = $('settingAiModelSelect');
+    const customInput = $('settingAiModel');
+    const cleanModels = asArray(models).flat(2).map(x => String(x || '').trim()).filter(Boolean);
+    const saved = (typeof currentValue === 'string' && !currentValue.includes(',')) ? currentValue.trim() : '';
+
+    sel.replaceChildren();
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = getAutoPickLabel($('settingAiProvider').value);
+    sel.appendChild(autoOpt);
+
+    cleanModels.forEach(m => {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      sel.appendChild(opt);
+    });
+
+    if (saved && !cleanModels.includes(saved)) {
+      const savedOpt = document.createElement('option');
+      savedOpt.value = saved;
+      savedOpt.textContent = saved;
+      sel.appendChild(savedOpt);
+    }
+
+    const customOpt = document.createElement('option');
+    customOpt.value = '__custom__';
+    customOpt.textContent = 'Custom model ID...';
+    sel.appendChild(customOpt);
+
+    sel.value = saved || '';
+    customInput.value = saved;
+    customInput.hidden = true;
+  }
+
+  // Settings modal
+  $('settingsBtn').addEventListener('click', () => {
+    const c = getConfig();
+    $('setThemeSelect').value = getSavedTheme();
+    $('setIncludeDisabled').checked = !!c.includeDisabledPlugins;
+    $('setAutoHandoff').checked = !!c.autoHandoffToNomm;
+    $('setMaxBackups').value = c.maxBackupsPerMod || 3;
+    $('setTokenInput').value = '';
+    $('setTokenStatus').textContent = c.hasToken ? 'Configured' : 'Not configured';
+    $('settingAiProvider').value = c.aiProvider || 'commandcode';
+    $('settingAiBaseUrl').value = c.aiBaseUrl || AI_PRESET_URLS[c.aiProvider || 'commandcode'] || '';
+    populateAiModelSelect(state.aiModels || [], c.aiModel || '');
+    $('settingAiKey').value = '';
+    $('setAiKeyStatus').textContent = c.hasAiKey ? 'Configured' : 'Not configured';
+    $('settingsNotice').hidden = true;
+    $('settingsDialog').showModal();
+  });
+
+  $('settingAiModelSelect').addEventListener('change', (e) => {
+    const v = e.target.value;
+    const customInput = $('settingAiModel');
+    if (v === '__custom__') {
+      customInput.hidden = false;
+      customInput.focus();
+    } else {
+      customInput.hidden = true;
+      customInput.value = v;
+    }
+  });
+
+  $('settingAiProvider').addEventListener('change', (e) => {
+    const p = e.target.value;
+    if (p === 'commandcode' || p === 'google_ai_studio') {
+      $('settingAiBaseUrl').value = AI_PRESET_URLS[p];
+    } else if (p === 'disabled') {
+      $('settingAiBaseUrl').value = '';
+    }
+    const firstOpt = $('settingAiModelSelect').options[0];
+    if (firstOpt && firstOpt.value === '') {
+      firstOpt.textContent = getAutoPickLabel(p);
+    }
+  });
+
+  $('btnLoadAiModels').addEventListener('click', async () => {
+    const btn = $('btnLoadAiModels');
+    btn.disabled = true;
+    btn.textContent = 'Loading...';
+    try {
+      // Save current AI URL/key first if user typed a new key before clicking Load Models
+      const pendingKey = $('settingAiKey').value.trim();
+      if (pendingKey) {
+        await api('/api/settings', {
+          method: 'POST',
+          body: {
+            aiProvider: $('settingAiProvider').value,
+            aiBaseUrl: $('settingAiBaseUrl').value.trim(),
+            aiApiKey: pendingKey
+          }
+        });
+        $('settingAiKey').value = '';
+        $('setAiKeyStatus').textContent = 'Configured';
+      }
+      const res = await api('/api/ai/models');
+      if (!res.ok) {
+        showToast(res.error || 'Could not load models.', 'warn', 4500);
+        return;
+      }
+      const models = asArray(res.models).flat(2).map(x => String(x || '').trim()).filter(Boolean);
+      state.aiModels = models;
+      const curSel = $('settingAiModelSelect').value;
+      const curVal = (curSel && curSel !== '__custom__' && !curSel.includes(',')) ? curSel : (models[0] || '');
+      populateAiModelSelect(models, curVal);
+      showToast(`Loaded ${models.length} model(s) — pick one from the dropdown.`, 'ok');
+    } catch (err) {
+      showToast(`Failed to load models: ${err.message}`, 'err', 4500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Load Models';
+    }
+  });
+
+  $('setThemeSelect').addEventListener('change', (e) => {
+    applyTheme(e.target.value);
+    const label = e.target.value === 'system' ? 'System (Auto)' : e.target.value === 'light' ? 'Light' : 'Dark';
+    showToast(`Theme set to ${label}`, 'ok', 2200);
+  });
+
+  $('saveSettingsBtn').addEventListener('click', async () => {
+    applyTheme($('setThemeSelect').value);
+    const selVal = $('settingAiModelSelect').value;
+    const chosenModel = (selVal === '__custom__') ? $('settingAiModel').value.trim() : selVal.trim();
+    const body = {
+      includeDisabledPlugins: $('setIncludeDisabled').checked,
+      autoHandoffToNomm: $('setAutoHandoff').checked,
+      maxBackupsPerMod: Number($('setMaxBackups').value) || 3,
+      aiProvider: $('settingAiProvider').value,
+      aiBaseUrl: $('settingAiBaseUrl').value.trim(),
+      aiModel: chosenModel
+    };
+    const tok = $('setTokenInput').value.trim();
+    if (tok) body.githubToken = tok;
+    const aiKey = $('settingAiKey').value.trim();
+    if (aiKey) body.aiApiKey = aiKey;
+    const res = await api('/api/settings', { method: 'POST', body });
+    if (res.ok) {
+      state.config = res.config;
+      if (state.data) state.data.config = res.config;
+      $('setTokenInput').value = '';
+      $('setTokenStatus').textContent = res.config.hasToken ? 'Configured' : 'Not configured';
+      $('settingAiKey').value = '';
+      $('setAiKeyStatus').textContent = res.config.hasAiKey ? 'Configured' : 'Not configured';
+      $('settingsNotice').textContent = 'Settings saved.';
+      $('settingsNotice').hidden = false;
+      addLog('Settings saved.', 'ok');
+      await refreshStatus();
+    }
+  });
+
+  $('btnClearAiKey').addEventListener('click', async () => {
+    const res = await api('/api/settings', { method: 'POST', body: { clearAiKey: true } });
+    if (res.ok) {
+      state.config = res.config;
+      if (state.data) state.data.config = res.config;
+      $('setAiKeyStatus').textContent = 'Not configured';
+      $('settingsNotice').textContent = 'AI API key cleared.';
+      $('settingsNotice').hidden = false;
+    }
+  });
+
+  $('clearTokenBtn').addEventListener('click', async () => {
+    const res = await api('/api/settings', { method: 'POST', body: { clearToken: true } });
+    if (res.ok) {
+      state.config = res.config;
+      if (state.data) state.data.config = res.config;
+      $('setTokenStatus').textContent = 'Not configured';
+      $('settingsNotice').textContent = 'GitHub token cleared.';
+      $('settingsNotice').hidden = false;
+    }
+  });
+
+  $('clearCacheBtn').addEventListener('click', async () => {
+    const res = await api('/api/settings', { method: 'POST', body: { clearCache: true } });
+    if (res.ok) {
+      $('settingsNotice').textContent = 'HTTP ETag cache cleared.';
+      $('settingsNotice').hidden = false;
+      addLog('HTTP ETag cache cleared.', 'ok');
+    }
+  });
+
+  // Mod Pack Export / Import modal
+  const mpState = {
+    tab: 'export',
+    exportedPack: null,
+    exportedFileName: 'nuclear-option-modpack.json',
+    importPack: null,
+    importPlan: null
+  };
+
+  function setModPackTab(tab) {
+    mpState.tab = tab;
+    const isExp = tab === 'export';
+    $('mpTabExport').classList.toggle('active', isExp);
+    $('mpTabExport').setAttribute('aria-selected', isExp ? 'true' : 'false');
+    $('mpTabImport').classList.toggle('active', !isExp);
+    $('mpTabImport').setAttribute('aria-selected', !isExp ? 'true' : 'false');
+    $('mpPaneExport').hidden = !isExp;
+    $('mpPaneImport').hidden = isExp;
+    $('mpCopyBtn').hidden = !isExp;
+    $('mpDownloadBtn').hidden = !isExp;
+    $('mpApplyBtn').hidden = isExp;
+  }
+
+  async function loadModPackExport() {
+    $('mpExportSummary').className = 'notice';
+    $('mpExportSummary').textContent = 'Reading enabled mods...';
+    $('mpExportSummary').hidden = false;
+    $('mpExportList').hidden = true;
+    $('mpExportUnmanaged').hidden = true;
+    $('mpCopyBtn').disabled = true;
+    $('mpDownloadBtn').disabled = true;
+    try {
+      const res = await api('/api/modpack/export');
+      if (!res.ok || !res.pack) {
+        $('mpExportSummary').className = 'notice err';
+        $('mpExportSummary').textContent = res.error || 'Could not export mod pack.';
+        return;
+      }
+      mpState.exportedPack = res.pack;
+      mpState.exportedFileName = res.fileName || 'nuclear-option-modpack.json';
+      const mods = asArray(res.pack.mods);
+      const unmanaged = asArray(res.pack.unmanagedMods);
+      $('mpExportSummary').className = 'notice ok';
+      $('mpExportSummary').textContent = `${mods.length} enabled mod${mods.length === 1 ? '' : 's'} ready to share (exact versions included).`;
+
+      const listEl = $('mpExportList');
+      listEl.replaceChildren();
+      if (mods.length > 0) {
+        for (const m of mods) {
+          const row = document.createElement('div');
+          row.className = 'mp-list-item';
+          const left = document.createElement('span');
+          left.textContent = m.displayName || m.id;
+          const right = document.createElement('span');
+          right.className = 'mp-list-meta';
+          right.textContent = `v${m.version || '?'} · ${m.type === 'addon' ? 'addon' : 'plugin'}`;
+          row.appendChild(left);
+          row.appendChild(right);
+          listEl.appendChild(row);
+        }
+        listEl.hidden = false;
+      }
+
+      if (unmanaged.length > 0) {
+        const names = unmanaged.map(u => u.name).join(', ');
+        $('mpExportUnmanaged').textContent = `Local / unmanaged mods (${unmanaged.length}) cannot be auto-downloaded — share these manually if needed: ${names}`;
+        $('mpExportUnmanaged').hidden = false;
+      }
+
+      $('mpCopyBtn').disabled = false;
+      $('mpDownloadBtn').disabled = false;
+    } catch (err) {
+      $('mpExportSummary').className = 'notice err';
+      $('mpExportSummary').textContent = `Export error: ${err.message}`;
+    }
+  }
+
+  function appendPlanGroup(container, title, cls, items, formatFn) {
+    if (!items || items.length === 0) return;
+    const grp = document.createElement('div');
+    grp.className = 'mp-group';
+    const head = document.createElement('div');
+    head.className = `mp-group-title ${cls}`;
+    head.textContent = `${title} (${items.length})`;
+    grp.appendChild(head);
+    const ul = document.createElement('ul');
+    ul.className = 'mp-group-items';
+    for (const it of items) {
+      const li = document.createElement('li');
+      li.textContent = formatFn(it);
+      ul.appendChild(li);
+    }
+    grp.appendChild(ul);
+    container.appendChild(grp);
+  }
+
+  async function runModPackPreview() {
+    const raw = $('mpPasteInput').value.trim();
+    const notice = $('mpImportNotice');
+    const previewBox = $('mpPreviewBox');
+    previewBox.replaceChildren();
+    previewBox.hidden = true;
+    mpState.importPack = null;
+    mpState.importPlan = null;
+    $('mpApplyBtn').disabled = true;
+
+    if (!raw) {
+      notice.hidden = true;
+      return;
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      notice.className = 'notice err';
+      notice.textContent = `Invalid JSON: ${err.message}`;
+      notice.hidden = false;
+      return;
+    }
+
+    notice.className = 'notice';
+    notice.textContent = 'Checking your installed mods...';
+    notice.hidden = false;
+
+    try {
+      const disableOthers = $('mpDisableOthers').checked;
+      const res = await api('/api/modpack/preview', {
+        method: 'POST',
+        body: { pack: parsed, disableOthers }
+      });
+      if (!res.ok || !res.plan) {
+        notice.className = 'notice err';
+        notice.textContent = res.error || 'Could not preview mod pack.';
+        return;
+      }
+      mpState.importPack = parsed;
+      mpState.importPlan = res.plan;
+
+      const p = res.plan;
+      const inst = asArray(p.install);
+      const chg = asArray(p.versionChange);
+      const ena = asArray(p.enable);
+      const exact = asArray(p.alreadyExact);
+      const dis = asArray(p.disable);
+      const manual = asArray(p.manualMods);
+      const warns = asArray(p.warnings);
+
+      const actionable = inst.length + chg.length + ena.length + dis.length;
+      if (actionable === 0) {
+        notice.className = 'notice ok';
+        notice.textContent = 'Your installed mods already match this mod pack — no changes needed!';
+        $('mpApplyBtn').disabled = true;
+      } else {
+        notice.className = 'notice';
+        notice.textContent = `Ready to apply ${actionable} change${actionable === 1 ? '' : 's'}. Review below and click Apply Mod Pack.`;
+        $('mpApplyBtn').disabled = false;
+      }
+
+      appendPlanGroup(previewBox, 'Install', 'install', inst, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
+      appendPlanGroup(previewBox, 'Change version', 'change', chg, m => `${m.displayName || m.id} (v${m.currentVersion || '?'} → v${m.targetVersion || '?'})${m.currentlyDisabled ? ' [currently disabled]' : ''}`);
+      appendPlanGroup(previewBox, 'Enable (already exact version)', 'enable', ena, m => `${m.displayName || m.id} v${m.targetVersion || '?'}`);
+      appendPlanGroup(previewBox, 'Disable (not in this pack)', 'disable', dis, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
+      appendPlanGroup(previewBox, 'Already exact', 'exact', exact, m => `${m.displayName || m.id} v${m.currentVersion || '?'}`);
+
+      if (manual.length > 0) {
+        const w = document.createElement('div');
+        w.className = 'notice warn';
+        w.textContent = `Manual / local mods in this pack (${manual.length}) — get these files directly from your friend: ${manual.map(u => u.name).join(', ')}`;
+        previewBox.appendChild(w);
+      }
+      for (const msg of warns) {
+        const w = document.createElement('div');
+        w.className = 'notice warn';
+        w.textContent = msg;
+        previewBox.appendChild(w);
+      }
+      previewBox.hidden = previewBox.childNodes.length === 0;
+    } catch (err) {
+      notice.className = 'notice err';
+      notice.textContent = `Preview failed: ${err.message}`;
+    }
+  }
+
+  $('modPackBtn').addEventListener('click', () => {
+    setModPackTab('export');
+    $('mpImportNotice').hidden = true;
+    $('modPackDialog').showModal();
+    loadModPackExport();
+  });
+
+  $('mpTabExport').addEventListener('click', () => {
+    setModPackTab('export');
+    loadModPackExport();
+  });
+
+  $('mpTabImport').addEventListener('click', () => {
+    setModPackTab('import');
+  });
+
+  $('mpCopyBtn').addEventListener('click', async () => {
+    if (!mpState.exportedPack) return;
+    const text = JSON.stringify(mpState.exportedPack, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('Mod pack JSON copied to clipboard!', 'ok');
+    } catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      showToast('Mod pack JSON copied to clipboard!', 'ok');
+    }
+  });
+
+  $('mpDownloadBtn').addEventListener('click', () => {
+    if (!mpState.exportedPack) return;
+    const text = JSON.stringify(mpState.exportedPack, null, 2);
+    const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = mpState.exportedFileName || 'nuclear-option-modpack.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    addLog(`Exported mod pack ${a.download}.`, 'ok');
+    showToast(`Downloaded ${a.download}`, 'ok');
+  });
+
+  $('mpChooseFileBtn').addEventListener('click', () => $('mpFileInput').click());
+
+  $('mpFileInput').addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    $('mpFileNameLabel').textContent = file.name;
+    try {
+      const text = await file.text();
+      $('mpPasteInput').value = text;
+      await runModPackPreview();
+    } catch (err) {
+      $('mpImportNotice').className = 'notice err';
+      $('mpImportNotice').textContent = `Could not read file: ${err.message}`;
+      $('mpImportNotice').hidden = false;
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  $('mpPreviewBtn').addEventListener('click', () => runModPackPreview());
+  $('mpDisableOthers').addEventListener('change', () => {
+    if ($('mpPasteInput').value.trim()) runModPackPreview();
+  });
+
+  $('mpApplyBtn').addEventListener('click', async () => {
+    if (!mpState.importPack || state.busy) return;
+    state.busy = true;
+    $('mpApplyBtn').disabled = true;
+    const disableOthers = $('mpDisableOthers').checked;
+    $('modPackDialog').close();
+    showProgress('Applying mod pack...', 0, 0);
+    addLog('Applying mod pack...', 'info');
+    try {
+      const res = await apiStream(
+        '/api/modpack/apply/stream',
+        { method: 'POST', body: { pack: mpState.importPack, disableOthers } },
+        (ev) => showProgress(ev.message || 'Applying mod pack...', ev.current || 0, ev.total || 0)
+      );
+      hideProgress();
+      if (!res || !res.ok) {
+        const msg = (res && res.error) ? res.error : 'Mod pack apply failed.';
+        addLog(`Mod pack apply failed: ${msg}`, 'err');
+        showToast(msg, 'err', 5500);
+      } else {
+        const s = res.summary || {};
+        const inst = asArray(s.installed).length;
+        const chg = asArray(s.versionChanged).length;
+        const ena = asArray(s.enabled).length;
+        const dis = asArray(s.disabled).length;
+        const errs = asArray(s.errors);
+        const warns = asArray(s.warnings);
+        const parts = [];
+        if (inst) parts.push(`${inst} installed`);
+        if (chg) parts.push(`${chg} version-matched`);
+        if (ena) parts.push(`${ena} enabled`);
+        if (dis) parts.push(`${dis} disabled`);
+        const msg = parts.length ? `Mod pack applied: ${parts.join(', ')}.` : 'Mod pack applied.';
+        addLog(msg, errs.length ? 'warn' : 'ok');
+        for (const w of warns) addLog(`Warning: ${w}`, 'warn');
+        for (const er of errs) addLog(`Error (${er.displayName || er.id}): ${er.error}`, 'err');
+        showToast(errs.length ? `${msg} (${errs.length} error(s) — see log)` : msg, errs.length ? 'warn' : 'ok', 5000);
+      }
+    } catch (err) {
+      hideProgress();
+      addLog(`Mod pack apply error: ${err.message}`, 'err');
+      showToast(`Mod pack apply failed: ${err.message}`, 'err', 5500);
+    } finally {
+      state.busy = false;
+      await refreshStatus();
+    }
+  });
+
+  // Export modal
+  $('exportBtn').addEventListener('click', () => {
+    const cfg = getConfig();
+    const hasGh = cfg.githubModCount > 0;
+    const hasTok = !!cfg.hasToken;
+    $('exportIncludeGh').checked = hasGh;
+    $('exportTokenRow').hidden = !hasTok;
+    $('exportIncludeToken').checked = false;
+    $('exportNotice').hidden = true;
+    $('exportDialog').showModal();
+  });
+
+  $('exportConfirmBtn').addEventListener('click', async () => {
+    const includeToken = !$('exportTokenRow').hidden && $('exportIncludeToken').checked;
+    const res = await api('/api/export', {
+      method: 'POST',
+      body: {
+        includeGithubMods: $('exportIncludeGh').checked,
+        includeToken
+      }
+    });
+    if (res.ok) {
+      $('exportNotice').textContent = `Exported clean zip to: ${res.path}`;
+      $('exportNotice').hidden = false;
+      addLog(`Exported ${res.fileName}.`, 'ok');
+      showToast(`Exported ${res.fileName}`, 'ok');
+    } else {
+      addLog(`Export failed: ${res.error}`, 'err');
+      showToast(`Export failed: ${res.error}`, 'err', 4500);
+    }
+  });
+
+  // Graceful shutdown when app window closes
+  window.addEventListener('pagehide', () => {
+    try {
+      navigator.sendBeacon(`/api/shutdown?token=${encodeURIComponent(SESSION_TOKEN)}`);
+    } catch (_) {}
+  });
+
+  // Initial load
+  refreshStatus();
+})();
+</script>
+</body>
+</html>

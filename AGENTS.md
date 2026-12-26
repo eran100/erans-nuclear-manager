@@ -1,0 +1,38 @@
+# Eran's Nuclear Manager — Project Rules
+
+- **NOMM directory layout & metadata:**
+  - Enabled plugins: `BepInEx\plugins\<id>\meta.json`
+  - Enabled Blueprinter addons: `BepInEx\plugins\com.nikkorap.blueprinter\addons\<id>\meta.json`
+  - Disabled plugins/addons: `BepInEx\disabledPlugins\<id>\meta.json`
+  - Remote registry index: `https://kopterbuzz.github.io/NOMNOM/manifest/manifest.json`
+  - Always write `meta.json` and `config.json` as UTF-8 **without BOM**.
+- **Blueprinter `addons\` safety:**
+  - Never delete or overwrite `BepInEx\plugins\com.nikkorap.blueprinter\addons\` when updating, backing up, or restoring `com.nikkorap.blueprinter`.
+  - Block disabling or uninstalling `com.nikkorap.blueprinter` while any addon folder exists inside its `addons\` subfolder.
+- **Running game guard:**
+  - Block moving or removing mod folders/DLLs while `NuclearOption.exe` is running.
+- **Portable zip export:**
+  - Keep `Export-PortableZip` strictly allowlisted to runtime files (`Eran's Nuclear Manager.bat`, `nomm_gh_updater.ps1`, `nomm_compat_scanner.ps1`, `nomm_gh_gui.ps1`, `ui.html`, `README.txt`, sanitized `config.json`). Never bundle `local\state.json`, `local\backups\`, `local\logs\`, `tests\`, or `AGENTS.md`. Only include `githubToken` in `local\secrets.json` when the user explicitly opts in, and **never** export `aiApiKey`.
+- **Compatibility scanner safety (`nomm_compat_scanner.ps1`):**
+  - Scans must be strictly read-only and non-locking (safe while `NuclearOption.exe` is running): read `BepInEx\LogOutput.log` with `FileShare.ReadWrite`, load `.dll` files into `MemoryStream` for `Mono.Cecil`, and extract remote downloads only to `local\scan-tmp\<guid>` (deleted in `finally`).
+  - When scanning a pending update (`targetMode == "update"`), treat `LogOutput.log` errors from the older installed version as historical context only—never let them hard-lock the update to `likely_broken`.
+  - Classify cross-mod Harmony patch overlaps by creator: overlaps between mods from the **same author** (matching GitHub owner or non-generic mod ID prefix like `aryx.*`) are recorded as informational (`infoNotes`) without forcing `caution`, while overlaps between **different authors** remain structural `caution` warnings.
+  - **False-positive guards:** Treat Unity 2022.3 LTS `UnityFS` bundles (`.nobp`/`.bundle`) as compatible with Nuclear Option's Unity 6 engine (only flag pre-2022 bundles); pair IL `ldtoken`/`ldstr` reflection lookups only when adjacent (<= 6 instructions) and walk base-type inheritance + backing fields; and treat mods verified loaded with 0 errors in `BepInEx\LogOutput.log` as runtime-verified rather than forcing `caution` on transpilers/overlaps.
+  - **Scan cache & history:** Store latest per-mod verdicts in `local\compat_cache.json` (keyed by game build fingerprint + mod version so badges auto-invalidate on game/mod updates) and append full chronological scan records to `local\logs\compat_scans.jsonl` (both excluded from `Export-PortableZip`).
+  - **Stale `meta.json` & Blueprinter log matching:** Treat `meta.json` `gameVersion` and `extends.version` as soft hints (never a hard `caution` floor) because GitHub updates don't rewrite them — always weigh them against live GitHub release notes, release date, and README (`Get-LatestGitHubRelease -Owner ... -Repo ...` + `Invoke-CachedJsonGet -IsGitHubApi`). Match both BepInEx `Loading [...]` and Blueprinter `[BundleRegistry|BundleCache]` lines in `LogOutput.log` using normalized tokens.
+  - **Remote scan data & downloader contract:** Include `downloadUrl`, `extends`, and `incompatibilities` on `GET /api/catalog` items, keep server-side `downloadUrl` fallback resolution in `/api/compat/scan/stream` for both `update` and `catalog` modes, and always call `Invoke-DownloadFile -Url <url> -DestinationPath <path>` (not `-OutFile`/`-Token`).
+- **Mod Pack export & import (`schemaVersion: 1`):**
+  - Export only currently enabled managed mods (with exact `version` and `downloadUrl`) and list unmanaged local mods separately as manual warnings; never bundle mod binaries, disabled mods, or secrets.
+  - On import/apply, match exact versions (creating a backup before changing versions, falling back to NOMNOM/GitHub latest only with a warning if the exact URL fails), handle `com.nikkorap.blueprinter` before addons (preserving `addons\`), and in Exact Match mode disable extra addons before extra plugins/Blueprinter.
+- **GitHub mod type auto-detection & hybrid addon zips:**
+  - Auto-detect Plugin vs. Blueprinter Addon in two stages: fast Preview heuristic (NOMNOM -> `.nobp` asset -> cached GitHub repo description/README/release notes via `Invoke-CachedJsonGet -IsGitHubApi`, never downloading archives during Preview), followed by definitive payload inspection on Install (`.nobp` entries, `blueprinter/addons` paths, or read-only `FileStream` + `Mono.Cecil` check for embedded `.nobp` resources / `BepInDependency("com.nikkorap.blueprinter")`).
+  - Never classify `com.nikkorap.blueprinter` (`nikkorap/noblueprinter-releases`) itself as an addon, and always honor explicit user overrides (`autoDetectType: false` in GUI or manual choice in CLI).
+  - In `Install-ModAsset`, strip redundant `BepInEx/plugins/(?:com\.nikkorap\.blueprinter|blueprinter)/addons/` and `BepInEx/plugins/` prefixes on non-Blueprinter hybrid zips so both `.nobp` and companion `.dll` files extract cleanly into `addons\<id>\`.
+- **Custom-build plugin detection & update protection:**
+  - For installed plugins (skipping Blueprinter addons whose helper DLL versions don't track addon versions), read `[BepInPlugin]` (name/version) and `AssemblyInformationalVersionAttribute` (`ProductVersion`) from the main `.dll` by copying via `FileStream(..., FileShare.ReadWrite)` into a `MemoryStream` for `Mono.Cecil` — never lock `.dll` files on disk.
+  - Avoid false positives on upstream author quirks: flag `IsCustomBuild` only when the DLL version is newer than `meta.json` or `ProductVersion` (before `+build`) carries a custom `-tag` not in `meta.json`; ignore older upstream DLL versions and default `.NET` `1.0.0` `ProductVersion` values.
+  - Exclude custom builds from automatic/bulk updates (`Select All`, `Select Updates`, CLI `-Yes` / `[Y]`) and require explicit confirmation (`confirmCustomBuild: true` on `/api/update` and `/api/update/stream`) before overwriting them.
+- **Managed local mods (`Source = 'Local'`):**
+  - Discover non-`meta.json` folders (excluding tracked `githubMods`) and loose `.dll`/`.nobp` files across `plugins\`, Blueprinter `addons\`, and `disabledPlugins\` as first-class `Local` mods in the main list (`Status = 'LOCAL'`, `Kind = 'folder'|'file'`); never generate synthetic `meta.json` files or wrap loose files into folders.
+  - Support both directory (`Container`) and single-file (`Leaf`) targets in `Get-PluginDllMetadata`, `Backup-ModFolder`, `Set-ModEnabledState`, `Remove-InstalledMod`, and `nomm_compat_scanner.ps1`; classify disabled local folders containing `.nobp` (and loose `.nobp` files) as `Type = 'addon'` so re-enabling routes them to `addons\`.
+  - Skip GitHub checks, Pin/Pre controls, and bulk update selection for `Local` mods, while keeping enabled local mods in `Get-InstalledMods.UnmanagedMods` so `Export-ModPack` still flags them as manual/non-downloadable items.
